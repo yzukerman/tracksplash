@@ -40,5 +40,6 @@ jobs:
           password: ${{ secrets.IONOS_SFTP_PASSWORD }}
           local_path: './dist/*'
           remote_path: ${{ secrets.IONOS_DEPLOY_PATH }}
+          sftp_only: true
           args: '-o ConnectTimeout=10'
           sftpArgs: '-r'
