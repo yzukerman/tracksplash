@@ -1,4 +1,5 @@
 RewriteEngine On
+RewriteBase /
 
 # Block direct access to hidden files (e.g., .htaccess, .git)
 RewriteRule "(^|/)\." - [F]
