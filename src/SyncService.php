@@ -1,0 +1,266 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tracksplash;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use PDO;
+use Throwable;
+
+/**
+ * Synchronizes a user's Unsplash portfolio into photos, photo_stats_daily, and sync_logs.
+ */
+final class SyncService
+{
+    private const MIN_RATE_LIMIT_REMAINING = 5;
+
+    private PDO $pdo;
+    private UnsplashClient $client;
+
+    public function __construct(PDO $pdo, UnsplashClient $client)
+    {
+        $this->pdo = $pdo;
+        $this->client = $client;
+    }
+
+    /**
+     * Runs an idempotent daily snapshot sync for a single user.
+     *
+     * @return array{
+     *   status: string,
+     *   photos_synced: int,
+     *   api_calls_made: int,
+     *   rate_limit_remaining: ?int,
+     *   error_message: ?string
+     * }
+     */
+    public function syncUser(int $userId, string $username): array
+    {
+        $utc = new DateTimeZone('UTC');
+        $now = new DateTimeImmutable('now', $utc);
+        $statDate = $now->format('Y-m-d');
+        $ranAt = $now->format('Y-m-d H:i:s');
+
+        $photosSynced = 0;
+        $apiCallsMade = 0;
+        $rateLimitRemaining = null;
+        $status = 'success';
+        $errorMessage = null;
+        $page = 1;
+
+        try {
+            while (true) {
+                $response = $this->client->fetchUserPhotosPage($username, $page);
+                $apiCallsMade++;
+
+                if ($response['rate_limit_remaining'] !== null) {
+                    $rateLimitRemaining = $response['rate_limit_remaining'];
+                }
+
+                if (!$response['ok']) {
+                    $status = $photosSynced > 0 ? 'partial' : 'error';
+                    $errorMessage = $response['error'] ?? 'Unknown Unsplash API error.';
+                    break;
+                }
+
+                $photos = $response['photos'];
+                if ($photos === []) {
+                    break;
+                }
+
+                $this->pdo->beginTransaction();
+                try {
+                    foreach ($photos as $photo) {
+                        $this->upsertPhotoAndDailyStat($userId, $photo, $statDate, $ranAt);
+                        $photosSynced++;
+                    }
+                    $this->pdo->commit();
+                } catch (Throwable $e) {
+                    $this->pdo->rollBack();
+                    throw $e;
+                }
+
+                if ($rateLimitRemaining !== null && $rateLimitRemaining < self::MIN_RATE_LIMIT_REMAINING) {
+                    if ($response['has_more']) {
+                        $status = 'partial';
+                        $errorMessage = "Halted pagination gracefully: X-Ratelimit-Remaining={$rateLimitRemaining}.";
+                    }
+                    break;
+                }
+
+                if (!$response['has_more']) {
+                    break;
+                }
+
+                $page++;
+            }
+
+            if ($status !== 'error') {
+                $updateUser = $this->pdo->prepare('UPDATE users SET last_synced_at = :ran_at WHERE id = :user_id');
+                $updateUser->execute([
+                    'ran_at' => $ranAt,
+                    'user_id' => $userId,
+                ]);
+            }
+        } catch (Throwable $e) {
+            $status = $photosSynced > 0 ? 'partial' : 'error';
+            $errorMessage = $e->getMessage();
+        }
+
+        $this->writeSyncLog($userId, $ranAt, $photosSynced, $apiCallsMade, $rateLimitRemaining, $status, $errorMessage);
+
+        return [
+            'status' => $status,
+            'photos_synced' => $photosSynced,
+            'api_calls_made' => $apiCallsMade,
+            'rate_limit_remaining' => $rateLimitRemaining,
+            'error_message' => $errorMessage,
+        ];
+    }
+
+    /**
+     * Upserts a single photo and its idempotent daily stats row with Day-0 backfill protection.
+     *
+     * @param array<string, mixed> $photo
+     */
+    private function upsertPhotoAndDailyStat(int $userId, array $photo, string $statDate, string $nowUtc): void
+    {
+        $photoId = (string) ($photo['id'] ?? '');
+        if ($photoId === '') {
+            return;
+        }
+
+        $slug = (string) ($photo['slug'] ?? $photoId);
+        $description = $photo['description'] ?? ($photo['alt_description'] ?? null);
+        $description = is_string($description) && $description !== '' ? $description : null;
+
+        $urls = is_array($photo['urls'] ?? null) ? $photo['urls'] : [];
+        $thumbUrl = (string) ($urls['thumb'] ?? $urls['small'] ?? '');
+
+        $links = is_array($photo['links'] ?? null) ? $photo['links'] : [];
+        $unsplashUrl = (string) ($links['html'] ?? '');
+
+        $uploadedAtUtc = $this->parseUtcDatetime((string) ($photo['created_at'] ?? $nowUtc));
+
+        $upsertPhoto = $this->pdo->prepare(
+            'INSERT INTO photos (user_id, photo_id, slug, description, thumb_url, unsplash_url, uploaded_at, first_seen_at, is_active)
+             VALUES (:user_id, :photo_id, :slug, :description, :thumb_url, :unsplash_url, :uploaded_at, :first_seen_at, 1)
+             ON DUPLICATE KEY UPDATE
+                slug = VALUES(slug),
+                description = VALUES(description),
+                thumb_url = VALUES(thumb_url),
+                unsplash_url = VALUES(unsplash_url),
+                is_active = 1'
+        );
+        $upsertPhoto->execute([
+            'user_id' => $userId,
+            'photo_id' => $photoId,
+            'slug' => mb_substr($slug, 0, 255),
+            'description' => $description,
+            'thumb_url' => mb_substr($thumbUrl, 0, 512),
+            'unsplash_url' => mb_substr($unsplashUrl, 0, 512),
+            'uploaded_at' => $uploadedAtUtc,
+            'first_seen_at' => $nowUtc,
+        ]);
+
+        $stats = is_array($photo['statistics'] ?? null) ? $photo['statistics'] : [];
+        $viewsTotal = (int) ($stats['views']['total'] ?? $photo['views'] ?? 0);
+        $downloadsTotal = (int) ($stats['downloads']['total'] ?? $photo['downloads'] ?? 0);
+        $likesTotal = (int) ($photo['likes'] ?? 0);
+
+        $prevStmt = $this->pdo->prepare(
+            'SELECT views_total, downloads_total
+             FROM photo_stats_daily
+             WHERE user_id = :user_id AND photo_id = :photo_id AND stat_date < :stat_date
+             ORDER BY stat_date DESC
+             LIMIT 1'
+        );
+        $prevStmt->execute([
+            'user_id' => $userId,
+            'photo_id' => $photoId,
+            'stat_date' => $statDate,
+        ]);
+        $prev = $prevStmt->fetch();
+
+        if ($prev !== false) {
+            $viewsDelta = max(0, $viewsTotal - (int) $prev['views_total']);
+            $downloadsDelta = max(0, $downloadsTotal - (int) $prev['downloads_total']);
+        } else {
+            // Day-0 backfill rule: only count lifetime totals as Day-0 delta if uploaded within 24h of stat_date.
+            $isNewUpload = $this->isWithin24HoursOfStatDate($uploadedAtUtc, $statDate);
+            $viewsDelta = $isNewUpload ? $viewsTotal : 0;
+            $downloadsDelta = $isNewUpload ? $downloadsTotal : 0;
+        }
+
+        $upsertStat = $this->pdo->prepare(
+            'INSERT INTO photo_stats_daily
+                (user_id, photo_id, stat_date, views_total, downloads_total, likes_total, views_delta, downloads_delta)
+             VALUES
+                (:user_id, :photo_id, :stat_date, :views_total, :downloads_total, :likes_total, :views_delta, :downloads_delta)
+             ON DUPLICATE KEY UPDATE
+                views_total = VALUES(views_total),
+                downloads_total = VALUES(downloads_total),
+                likes_total = VALUES(likes_total),
+                views_delta = VALUES(views_delta),
+                downloads_delta = VALUES(downloads_delta)'
+        );
+        $upsertStat->execute([
+            'user_id' => $userId,
+            'photo_id' => $photoId,
+            'stat_date' => $statDate,
+            'views_total' => $viewsTotal,
+            'downloads_total' => $downloadsTotal,
+            'likes_total' => $likesTotal,
+            'views_delta' => $viewsDelta,
+            'downloads_delta' => $downloadsDelta,
+        ]);
+    }
+
+    private function parseUtcDatetime(string $isoDatetime): string
+    {
+        try {
+            $dt = new DateTimeImmutable($isoDatetime);
+            return $dt->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+        } catch (Throwable) {
+            return gmdate('Y-m-d H:i:s');
+        }
+    }
+
+    private function isWithin24HoursOfStatDate(string $uploadedAtUtc, string $statDate): bool
+    {
+        $utc = new DateTimeZone('UTC');
+        $uploaded = new DateTimeImmutable($uploadedAtUtc, $utc);
+        $statEnd = new DateTimeImmutable($statDate . ' 23:59:59', $utc);
+        $diffSeconds = $statEnd->getTimestamp() - $uploaded->getTimestamp();
+
+        return $diffSeconds >= 0 && $diffSeconds <= 86400;
+    }
+
+    private function writeSyncLog(
+        int $userId,
+        string $ranAt,
+        int $photosSynced,
+        int $apiCallsMade,
+        ?int $rateLimitRemaining,
+        string $status,
+        ?string $errorMessage
+    ): void {
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO sync_logs
+                (user_id, ran_at, photos_synced, api_calls_made, rate_limit_remaining, status, error_message)
+             VALUES
+                (:user_id, :ran_at, :photos_synced, :api_calls_made, :rate_limit_remaining, :status, :error_message)'
+        );
+        $stmt->execute([
+            'user_id' => $userId,
+            'ran_at' => $ranAt,
+            'photos_synced' => $photosSynced,
+            'api_calls_made' => $apiCallsMade,
+            'rate_limit_remaining' => $rateLimitRemaining,
+            'status' => $status,
+            'error_message' => $errorMessage,
+        ]);
+    }
+}

@@ -1,0 +1,12 @@
+# Production and local secrets
+config/config.php
+.env
+*.pem
+*.key
+id_ed25519*
+ionos_deploy_key*
+
+# Logs and local artifacts
+logs/
+*.log
+.DS_Store
