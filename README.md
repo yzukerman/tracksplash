@@ -52,22 +52,46 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
 
 ## Production Setup (IONOS Shared Hosting)
 
-1. Point your IONOS domain's Document Root to `~/tracksplash/public` and enable SSL/TLS (force HTTPS).
-2. Create `~/tracksplash/config/config.php` on the server (`chmod 600`) with `'app_env' => 'production'`, your IONOS MariaDB credentials, and a generated `app_key`.
-3. Import `sql/schema.sql` into your IONOS MariaDB database, then run `create_admin.php` over SSH using the versioned PHP CLI binary (e.g. `/usr/bin/php8.3` or `/usr/bin/php8.3-cli`).
-4. Configure server-side hourly cron via `crontab -e`:
+1. **Domain & Document Root:** Point your IONOS domain or subdomain (e.g. `stats.yourdomain.com`) to `~/tracksplash/public` and enable **SSL/TLS + Force HTTPS**.
+2. **Production Config & Database Credentials (server-only, never committed):**
+   Create `config/config.php` directly on IONOS (via SSH or one-time SFTP upload, with permissions `chmod 600`) based on `config/config.example.php`:
+   - `'app_env' => 'production'` (enables `Secure` session cookies over HTTPS)
+   - `'app_url' => 'https://your-subdomain.yourdomain.com'`
+   - `'app_key'` — generate a unique 64-character hex key (`php -r "echo bin2hex(random_bytes(32)), PHP_EOL;"`)
+   - `'db'` — your IONOS Managed MariaDB host (e.g. `db50xxxxxxxx.hosting-data.io`), database name, username, and password
+   > **Note:** Database credentials live **only** in `config/config.php` on the server—do not put them in Git or GitHub Actions Secrets. GitHub Actions never overwrites `config/config.php`.
+3. **Initialize Database & Admin Account:**
+   - Import `sql/schema.sql` into your IONOS MariaDB database via **phpMyAdmin** in the IONOS Control Panel (or `mysql` over SSH).
+   - Seed your initial admin user over SSH using the versioned PHP CLI binary (never `/usr/bin/php` on IONOS):
+     ```bash
+     /usr/bin/php8.3 ~/tracksplash/cron/create_admin.php
+     ```
+4. **Hourly Sync Cron (requires SSH `crontab -e`):**
    ```cron
    5 * * * * /usr/bin/php8.3 /home/www/tracksplash/cron/sync.php >> /home/www/tracksplash/logs/cron.log 2>&1
    ```
+   *(Adjust `/usr/bin/php8.3` to `/usr/bin/php8.3-cli` if your IONOS contract uses `-cli`, and use your actual `$HOME/tracksplash` path from `pwd`. Do not use the IONOS Control Panel Cronjob Manager, which only hits HTTP URLs.)*
 
-## CI/CD Deployment (GitHub Actions)
+## CI/CD Deployment (GitHub Actions via SFTP)
 
-Pushes to `main` trigger [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml), which lints all PHP files, stages only deployable directories (`public/`, `src/`, `templates/`, `cron/`, `sql/`, `config/config.example.php`) into `./dist`, and uploads them via SFTP (preserving `config/config.php` and `logs/` on the server).
+Pushes to `main` (and manual `workflow_dispatch` runs) trigger [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml), which lints all PHP files, stages only deployable directories (`public/`, `src/`, `templates/`, `cron/`, `sql/`, `config/config.example.php`) into `./dist`, and uploads them via SFTP—preserving `config/config.php` and `logs/` on the server.
 
-Configure these secrets under **GitHub Repo → Settings → Secrets and variables → Actions** (or via `gh secret set`):
+### Required GitHub Secrets
 
-- `IONOS_SSH_HOST`
-- `IONOS_SSH_USER`
-- `IONOS_SSH_PORT` (`22`)
-- `IONOS_SSH_PRIVATE_KEY` *(or `IONOS_SFTP_PASSWORD` for password-based SFTP)*
-- `IONOS_DEPLOY_PATH` (ending with `/`, e.g. `/tracksplash/`)
+For **password-only SFTP** (standard for IONOS SFTP sub-users), set these secrets via `gh secret set` (your password goes directly to GitHub's encrypted store):
+
+```bash
+gh secret set IONOS_SSH_HOST -R yzukerman/tracksplash
+gh secret set IONOS_SSH_USER -R yzukerman/tracksplash
+gh secret set IONOS_SSH_PORT -R yzukerman/tracksplash --body "22"
+gh secret set IONOS_SFTP_PASSWORD -R yzukerman/tracksplash
+gh secret set IONOS_DEPLOY_PATH -R yzukerman/tracksplash
+```
+
+- `IONOS_DEPLOY_PATH` is relative to the SFTP user's root directory (e.g., `/tracksplash/` or `/` if the SFTP user is already chrooted to the `tracksplash` folder).
+- If using an SSH key instead of a password, set `IONOS_SSH_PRIVATE_KEY` instead of `IONOS_SFTP_PASSWORD`.
+
+Trigger a manual test deploy anytime with:
+```bash
+gh workflow run deploy.yml -R yzukerman/tracksplash
+```
