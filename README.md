@@ -62,12 +62,12 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
 
 ## CI/CD Deployment (GitHub Actions)
 
-Pushes to `main` trigger [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml), which lints all PHP files and deploys via `rsync` over SSH (excluding `config/config.php`, `logs/`, `docker/`, and `tests/`).
+Pushes to `main` trigger [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml), which lints all PHP files, stages only deployable directories (`public/`, `src/`, `templates/`, `cron/`, `sql/`, `config/config.example.php`) into `./dist`, and uploads them via SFTP (preserving `config/config.php` and `logs/` on the server).
 
 Configure these secrets under **GitHub Repo → Settings → Secrets and variables → Actions** (or via `gh secret set`):
 
 - `IONOS_SSH_HOST`
 - `IONOS_SSH_USER`
 - `IONOS_SSH_PORT` (`22`)
-- `IONOS_SSH_PRIVATE_KEY`
-- `IONOS_DEPLOY_PATH` (ending with `/`, e.g. `/home/www/tracksplash/`)
+- `IONOS_SSH_PRIVATE_KEY` *(or `IONOS_SFTP_PASSWORD` for password-based SFTP)*
+- `IONOS_DEPLOY_PATH` (ending with `/`, e.g. `/tracksplash/`)

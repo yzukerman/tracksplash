@@ -1,4 +1,4 @@
-name: Deploy Tracksplash to IONOS
+name: Deploy Tracksplash to IONOS (SFTP)
 
 on:
   push:
@@ -24,32 +24,21 @@ jobs:
         run: |
           find src cron public templates -name "*.php" -print0 | xargs -0 -n1 php -l
 
-      - name: Configure SSH client
+      - name: Stage deployable files into ./dist
         run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.IONOS_SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -p "${{ secrets.IONOS_SSH_PORT }}" -H "${{ secrets.IONOS_SSH_HOST }}" >> ~/.ssh/known_hosts
+          mkdir -p dist/config
+          cp -r public src templates cron sql dist/
+          cp config/config.example.php dist/config/config.example.php
 
-      - name: Deploy application files via rsync over SSH
-        run: |
-          rsync -avz --delete \
-            -e "ssh -i ~/.ssh/id_ed25519 -p ${{ secrets.IONOS_SSH_PORT }}" \
-            --exclude='.git/' \
-            --exclude='.github/' \
-            --exclude='.gitignore' \
-            --exclude='docker/' \
-            --exclude='compose.yaml' \
-            --exclude='config/config.php' \
-            --exclude='logs/' \
-            --exclude='tests/' \
-            --exclude='README.md' \
-            --exclude='specifications/' \
-            ./ "${{ secrets.IONOS_SSH_USER }}@${{ secrets.IONOS_SSH_HOST }}:${{ secrets.IONOS_DEPLOY_PATH }}"
-
-      - name: Verify remote config and cron file permissions
-        run: |
-          ssh -i ~/.ssh/id_ed25519 -p "${{ secrets.IONOS_SSH_PORT }}" \
-            "${{ secrets.IONOS_SSH_USER }}@${{ secrets.IONOS_SSH_HOST }}" \
-            "mkdir -p ${{ secrets.IONOS_DEPLOY_PATH }}logs && test -f ${{ secrets.IONOS_DEPLOY_PATH }}config/config.php || echo 'WARNING: config/config.php not found on server!'"
+      - name: Deploy via SFTP
+        uses: wlixcc/SFTP-Deploy-Action@v1.2.4
+        with:
+          username: ${{ secrets.IONOS_SSH_USER }}
+          server: ${{ secrets.IONOS_SSH_HOST }}
+          port: ${{ secrets.IONOS_SSH_PORT }}
+          ssh_private_key: ${{ secrets.IONOS_SSH_PRIVATE_KEY }}
+          password: ${{ secrets.IONOS_SFTP_PASSWORD }}
+          local_path: './dist/*'
+          remote_path: ${{ secrets.IONOS_DEPLOY_PATH }}
+          args: '-o ConnectTimeout=10'
+          sftpArgs: '-r'
