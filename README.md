@@ -2,12 +2,24 @@
 
 A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanilla PHP 8.3 (PDO, strict types, PSR-12) and MariaDB 11, designed for IONOS Linux Shared Hosting.
 
+## Status & Progress
+
+- **Phase 1 — Foundation, Auth & Sync (Complete & Deployed):**
+  - Docker Compose local environment (`php:8.3-apache` + `mariadb:11`, UTC)
+  - 5-table multi-tenant MariaDB schema (`sql/schema.sql` + `sql/migrations/002_add_user_unsplash_key.sql`)
+  - Session authentication, Argon2id/bcrypt password hashing, CSRF protection, RBAC, and `app_env`-aware `Secure` cookies (`src/AuthService.php`)
+  - AES-256-GCM encryption for per-user Unsplash Access Keys (`src/Crypto.php`)
+  - Batched Unsplash API ingestion (`stats=true`, `per_page=30`, `X-Ratelimit-Remaining` tracking) with idempotent daily snapshots and Day-0 backfill protection (`src/UnsplashClient.php`, `src/SyncService.php`, `cron/sync.php`)
+  - Automated SFTP deployment via GitHub Actions (`.github/workflows/deploy.yml`) verified live on IONOS with hourly cron active
+- **Phase 2 — Analytics Service:** Pending (`src/AnalyticsService.php`)
+- **Phase 3 — Dashboard, Cohorts, Photo Detail & Admin UI:** Pending
+
 ## Architecture
 
 - **Backend:** Vanilla PHP 8.3 with PDO (`strict_types=1`), no Composer or framework dependencies.
 - **Database:** MariaDB 11 (`sql/schema.sql` + incremental `sql/migrations/`).
 - **Frontend:** Server-rendered PHP templates with Tailwind CSS, Alpine.js, and Chart.js via CDN (no Node.js build step).
-- **Web Root Isolation:** Only `public/` is served by Apache (`mod_rewrite`). `config/`, `cron/`, `sql/`, `src/`, and `templates/` live strictly outside the document root.
+- **Web Root Isolation:** Only `public/` is served by Apache (`mod_rewrite` with `RewriteBase /`). `config/`, `cron/`, `sql/`, `src/`, and `templates/` live strictly outside the document root.
 - **Multi-Tenant Isolation:** Every photo, daily snapshot, and sync log is scoped by `user_id` from `$_SESSION['user_id']`. Per-user Unsplash Access Keys are encrypted at rest with AES-256-GCM (`src/Crypto.php`).
 
 ## Local Development (Docker Compose)
@@ -18,7 +30,7 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
    ```
    Generate a 64-character hex `app_key` for AES-256-GCM encryption and set it in `config/config.php`:
    ```bash
-   php -r "echo bin2hex(random_bytes(32)), PHP_EOL;"
+   openssl rand -hex 32
    ```
 
 2. **Start the stack (Apache + PHP 8.3 + MariaDB 11):**
@@ -52,43 +64,43 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
 
 ## Production Setup (IONOS Shared Hosting)
 
-1. **Domain & Document Root:** Point your IONOS domain or subdomain (e.g. `stats.yourdomain.com`) to `~/tracksplash/public` and enable **SSL/TLS + Force HTTPS**.
+1. **Domain & Document Root:** Point your IONOS domain or subdomain (e.g. `stats.yourdomain.com`) to `~/tracksplash/public`, set its PHP version to **PHP 8.3**, and enable **SSL/TLS + Force HTTPS**.
 2. **Production Config & Database Credentials (server-only, never committed):**
    Create `config/config.php` directly on IONOS (via SSH or one-time SFTP upload, with permissions `chmod 600`) based on `config/config.example.php`:
    - `'app_env' => 'production'` (enables `Secure` session cookies over HTTPS)
    - `'app_url' => 'https://your-subdomain.yourdomain.com'`
-   - `'app_key'` — generate a unique 64-character hex key (`php -r "echo bin2hex(random_bytes(32)), PHP_EOL;"`)
-   - `'db'` — your IONOS Managed MariaDB host (e.g. `db50xxxxxxxx.hosting-data.io`), database name, username, and password
+   - `'app_key'` — generate a unique 64-character hex key (`openssl rand -hex 32`)
+   - `'db'` — your IONOS Managed MariaDB host (e.g. `db50xxxxxxxx.hosting-data.io`), database name (`dbs...`), username (`o...` / `dbu...`), and password
    > **Note:** Database credentials live **only** in `config/config.php` on the server—do not put them in Git or GitHub Actions Secrets. GitHub Actions never overwrites `config/config.php`.
 3. **Initialize Database & Admin Account:**
    - Import `sql/schema.sql` into your IONOS MariaDB database via **phpMyAdmin** in the IONOS Control Panel (or `mysql` over SSH).
-   - Seed your initial admin user over SSH using the versioned PHP CLI binary (never `/usr/bin/php` on IONOS):
+   - Seed your initial admin user over SSH using the versioned PHP CLI binary (never plain `php` on IONOS, which points to legacy CGI; check `which php8.3 php8.3-cli`):
      ```bash
-     /usr/bin/php8.3 ~/tracksplash/cron/create_admin.php
+     /usr/bin/php8.3-cli ~/tracksplash/cron/create_admin.php
      ```
 4. **Hourly Sync Cron (requires SSH `crontab -e`):**
    ```cron
-   5 * * * * /usr/bin/php8.3 /home/www/tracksplash/cron/sync.php >> /home/www/tracksplash/logs/cron.log 2>&1
+   5 * * * * /usr/bin/php8.3-cli /full/path/to/tracksplash/cron/sync.php >> /full/path/to/tracksplash/logs/cron.log 2>&1
    ```
-   *(Adjust `/usr/bin/php8.3` to `/usr/bin/php8.3-cli` if your IONOS contract uses `-cli`, and use your actual `$HOME/tracksplash` path from `pwd`. Do not use the IONOS Control Panel Cronjob Manager, which only hits HTTP URLs.)*
+   *(Create `logs/` first and run `pwd` for the exact path. Do not use the IONOS Control Panel Cronjob Manager, which only hits HTTP URLs.)*
 
 ## CI/CD Deployment (GitHub Actions via SFTP)
 
-Pushes to `main` (and manual `workflow_dispatch` runs) trigger [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml), which lints all PHP files, stages only deployable directories (`public/`, `src/`, `templates/`, `cron/`, `sql/`, `config/config.example.php`) into `./dist`, and uploads them via SFTP—preserving `config/config.php` and `logs/` on the server.
+Pushes to `main` (and manual `workflow_dispatch` runs) trigger [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml), which lints all PHP files, stages only deployable directories (`public/`, `src/`, `templates/`, `cron/`, `sql/`, `config/config.example.php`) into `./dist`, and uploads them via SFTP (`sftp_only: true`)—preserving `config/config.php` and `logs/` on the server.
 
 ### Required GitHub Secrets
 
-For **password-only SFTP** (standard for IONOS SFTP sub-users), set these secrets via `gh secret set` (your password goes directly to GitHub's encrypted store):
+For **password-only SFTP** (standard for IONOS SFTP sub-users), set these secrets via `gh secret set` or `https://github.com/yzukerman/tracksplash/settings/secrets/actions`:
 
 ```bash
 gh secret set IONOS_SSH_HOST -R yzukerman/tracksplash
 gh secret set IONOS_SSH_USER -R yzukerman/tracksplash
 gh secret set IONOS_SSH_PORT -R yzukerman/tracksplash --body "22"
 gh secret set IONOS_SFTP_PASSWORD -R yzukerman/tracksplash
-gh secret set IONOS_DEPLOY_PATH -R yzukerman/tracksplash
+gh secret set IONOS_DEPLOY_PATH -R yzukerman/tracksplash --body "./"
 ```
 
-- `IONOS_DEPLOY_PATH` is relative to the SFTP user's root directory (e.g., `/tracksplash/` or `/` if the SFTP user is already chrooted to the `tracksplash` folder).
+- `IONOS_DEPLOY_PATH` is relative to the SFTP user's landing directory (`./` if the SFTP user lands directly in the `tracksplash` root folder).
 - If using an SSH key instead of a password, set `IONOS_SSH_PRIVATE_KEY` instead of `IONOS_SFTP_PASSWORD`.
 
 Trigger a manual test deploy anytime with:
