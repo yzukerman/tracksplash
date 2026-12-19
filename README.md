@@ -11,7 +11,10 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
   - AES-256-GCM encryption for per-user Unsplash Access Keys (`src/Crypto.php`)
   - Batched Unsplash API ingestion (`stats=true`, `per_page=30`, `X-Ratelimit-Remaining` tracking) with idempotent daily snapshots and Day-0 backfill protection (`src/UnsplashClient.php`, `src/SyncService.php`, `cron/sync.php`)
   - Automated SFTP deployment via GitHub Actions (`.github/workflows/deploy.yml`) verified live on IONOS with hourly cron active
-- **Phase 2 — Analytics Service:** Pending (`src/AnalyticsService.php`)
+- **Phase 2 — Analytics Service (Complete):**
+  - Strictly `user_id`-scoped `src/AnalyticsService.php` with `normalizeDateRange()`, `getPortfolioSummary()`, `getPeriodLeaderboard()`, `getNewPhotoCohorts()`, `getCohortLaunchCurve()`, `getPhotoDailyTrend()`, `getSyncHealth()`, and `getSyncLogs()`
+  - Authenticated, tenant-isolated JSON API endpoints in `public/index.php` (`GET /api/photo-trend`, `GET /api/cohort-curve`)
+  - Transactional MariaDB integration test suite (`tests/analytics_service_test.php`) verifying period isolation, velocity, cohort medians/badges, sync health, and multi-tenant isolation
 - **Phase 3 — Dashboard, Cohorts, Photo Detail & Admin UI:** Pending
 
 ## Architecture
@@ -21,6 +24,13 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
 - **Frontend:** Server-rendered PHP templates with Tailwind CSS, Alpine.js, and Chart.js via CDN (no Node.js build step).
 - **Web Root Isolation:** Only `public/` is served by Apache (`mod_rewrite` with `RewriteBase /`). `config/`, `cron/`, `sql/`, `src/`, and `templates/` live strictly outside the document root.
 - **Multi-Tenant Isolation:** Every photo, daily snapshot, and sync log is scoped by `user_id` from `$_SESSION['user_id']`. Per-user Unsplash Access Keys are encrypted at rest with AES-256-GCM (`src/Crypto.php`).
+
+## Analytics JSON API
+
+All `/api/*` endpoints require an active authenticated session (returning HTTP `401` JSON otherwise) and strictly scope queries to `$_SESSION['user_id']` (returning HTTP `404` JSON if `id` does not belong to the signed-in user):
+
+- `GET /api/photo-trend?id={photo_id}&days={30|90|all}` — returns single-photo metadata, period vs. lifetime summary metrics, and ascending daily arrays (`dates`, `views_delta`, `downloads_delta`, `views_total`, `downloads_total`, `likes_total`) for Chart.js.
+- `GET /api/cohort-curve?id={photo_id}` — returns the photo's Day-1..Day-30 cumulative views/downloads curve alongside the user's historical portfolio median curve and baseline maturity metadata.
 
 ## Local Development (Docker Compose)
 
@@ -59,7 +69,12 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
 
 5. **Lint all PHP files:**
    ```bash
-   docker compose exec web sh -c 'find src cron public templates -name "*.php" -print0 | xargs -0 -n1 php -l'
+   docker compose exec web sh -c 'find src cron public templates tests -name "*.php" -print0 | xargs -0 -n1 php -l'
+   ```
+
+6. **Run AnalyticsService integration tests (transactional, non-destructive):**
+   ```bash
+   docker compose exec web php tests/analytics_service_test.php
    ```
 
 ## Production Setup (IONOS Shared Hosting)
