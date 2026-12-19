@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../src/Database.php';
 require_once __DIR__ . '/../src/AuthService.php';
+require_once __DIR__ . '/../src/AnalyticsService.php';
 
+use Tracksplash\AnalyticsService;
 use Tracksplash\AuthService;
 use Tracksplash\Database;
 
@@ -20,6 +22,7 @@ $config = require $configPath;
 $db = new Database($config['db']);
 $pdo = $db->getPdo();
 $auth = new AuthService($pdo, (string) ($config['app_env'] ?? 'local'));
+$analytics = new AnalyticsService($pdo);
 $auth->startSession();
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -29,6 +32,14 @@ $path = rtrim($path, '/') ?: '/';
 $render = static function (string $title, string $content, ?array $currentUser, string $csrfToken): void {
     $pageTitle = $title;
     require __DIR__ . '/../templates/layout.php';
+};
+
+$sendJson = static function (int $statusCode, array $payload): never {
+    http_response_code($statusCode);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode($payload, JSON_THROW_ON_ERROR);
+    exit;
 };
 
 if ($path === '/login') {
@@ -95,6 +106,45 @@ if ($path === '/' && $method === 'GET') {
 
     $render('Tracksplash', $content, $currentUser, $csrfToken);
     exit;
+}
+
+if ($path === '/api/photo-trend' && $method === 'GET') {
+    $currentUser = $auth->getCurrentUser();
+    if ($currentUser === null) {
+        $sendJson(401, ['error' => 'Unauthorized']);
+    }
+
+    $photoId = trim((string) ($_GET['id'] ?? ''));
+    if ($photoId === '') {
+        $sendJson(400, ['error' => 'Missing required parameter: id']);
+    }
+
+    $days = (string) ($_GET['days'] ?? '30');
+    $trend = $analytics->getPhotoDailyTrend((int) $currentUser['id'], $photoId, $days);
+    if ($trend === null) {
+        $sendJson(404, ['error' => 'Photo not found']);
+    }
+
+    $sendJson(200, $trend);
+}
+
+if ($path === '/api/cohort-curve' && $method === 'GET') {
+    $currentUser = $auth->getCurrentUser();
+    if ($currentUser === null) {
+        $sendJson(401, ['error' => 'Unauthorized']);
+    }
+
+    $photoId = trim((string) ($_GET['id'] ?? ''));
+    if ($photoId === '') {
+        $sendJson(400, ['error' => 'Missing required parameter: id']);
+    }
+
+    $curve = $analytics->getCohortLaunchCurve((int) $currentUser['id'], $photoId);
+    if ($curve === null) {
+        $sendJson(404, ['error' => 'Photo not found']);
+    }
+
+    $sendJson(200, $curve);
 }
 
 http_response_code(404);
