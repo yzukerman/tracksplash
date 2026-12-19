@@ -152,14 +152,20 @@ final class AuthService
 
     /**
      * Ensures a user is authenticated; redirects to /login otherwise.
+     * Enforces must_change_password redirect to /account/password unless on that route.
      *
      * @return array<string, mixed>
      */
-    public function requireAuth(): array
+    public function requireAuth(bool $allowPasswordChangePage = false): array
     {
         $user = $this->getCurrentUser();
         if ($user === null) {
             header('Location: /login');
+            exit;
+        }
+
+        if (!$allowPasswordChangePage && (int) $user['must_change_password'] === 1) {
+            header('Location: /account/password');
             exit;
         }
 
@@ -180,6 +186,174 @@ final class AuthService
         }
 
         return $user;
+    }
+
+    /**
+     * Updates the authenticated user's password and clears must_change_password.
+     * Requires the current password unless $mustChangePassword is true.
+     *
+     * @return array{ok: bool, error: ?string}
+     */
+    public function changeOwnPassword(
+        int $userId,
+        ?string $currentPassword,
+        string $newPassword,
+        bool $mustChangePassword
+    ): array {
+        if (strlen($newPassword) < 8) {
+            return ['ok' => false, 'error' => 'New password must be at least 8 characters long.'];
+        }
+
+        $stmt = $this->pdo->prepare('SELECT password_hash FROM users WHERE id = :id AND is_active = 1 LIMIT 1');
+        $stmt->execute(['id' => $userId]);
+        $row = $stmt->fetch();
+
+        if ($row === false) {
+            return ['ok' => false, 'error' => 'Account not found or inactive.'];
+        }
+
+        if (!$mustChangePassword) {
+            if ($currentPassword === null || $currentPassword === '' || !password_verify($currentPassword, (string) $row['password_hash'])) {
+                return ['ok' => false, 'error' => 'Current password is incorrect.'];
+            }
+        }
+
+        $newHash = self::hashPassword($newPassword);
+        $update = $this->pdo->prepare(
+            'UPDATE users
+             SET password_hash = :password_hash, must_change_password = 0
+             WHERE id = :id'
+        );
+        $update->execute([
+            'password_hash' => $newHash,
+            'id' => $userId,
+        ]);
+
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_regenerate_id(true);
+            $_SESSION['must_change_password'] = 0;
+        }
+
+        return ['ok' => true, 'error' => null];
+    }
+
+    /**
+     * Validates a raw password reset token without consuming it.
+     *
+     * @return array{token_id: int, user_id: int, email: string, expires_at: string}|null
+     */
+    public function validateResetToken(string $rawToken): ?array
+    {
+        $trimmed = trim($rawToken);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $tokenHash = hash('sha256', $trimmed);
+        $stmt = $this->pdo->prepare(
+            'SELECT t.id AS token_id, t.user_id, t.expires_at, u.email
+             FROM password_reset_tokens t
+             INNER JOIN users u ON u.id = t.user_id
+             WHERE t.token_hash = :token_hash
+               AND t.used_at IS NULL
+               AND t.expires_at > UTC_TIMESTAMP()
+               AND u.is_active = 1
+             LIMIT 1'
+        );
+        $stmt->execute(['token_hash' => $tokenHash]);
+        $row = $stmt->fetch();
+
+        if ($row === false) {
+            return null;
+        }
+
+        return [
+            'token_id' => (int) $row['token_id'],
+            'user_id' => (int) $row['user_id'],
+            'email' => (string) $row['email'],
+            'expires_at' => (string) $row['expires_at'],
+        ];
+    }
+
+    /**
+     * Atomically redeems a one-time password reset token and sets a new password.
+     *
+     * @return array{ok: bool, error: ?string}
+     */
+    public function redeemResetToken(string $rawToken, string $newPassword): array
+    {
+        $trimmed = trim($rawToken);
+        if ($trimmed === '') {
+            return ['ok' => false, 'error' => 'Invalid or missing password reset token.'];
+        }
+
+        if (strlen($newPassword) < 8) {
+            return ['ok' => false, 'error' => 'New password must be at least 8 characters long.'];
+        }
+
+        $tokenHash = hash('sha256', $trimmed);
+        $startedTx = !$this->pdo->inTransaction();
+        if ($startedTx) {
+            $this->pdo->beginTransaction();
+        }
+
+        try {
+            $stmt = $this->pdo->prepare(
+                'SELECT t.id AS token_id, t.user_id
+                 FROM password_reset_tokens t
+                 INNER JOIN users u ON u.id = t.user_id
+                 WHERE t.token_hash = :token_hash
+                   AND t.used_at IS NULL
+                   AND t.expires_at > UTC_TIMESTAMP()
+                   AND u.is_active = 1
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $stmt->execute(['token_hash' => $tokenHash]);
+            $row = $stmt->fetch();
+
+            if ($row === false) {
+                if ($startedTx) {
+                    $this->pdo->rollBack();
+                }
+                return ['ok' => false, 'error' => 'This password reset link is invalid, expired, or has already been used.'];
+            }
+
+            $userId = (int) $row['user_id'];
+            $newHash = self::hashPassword($newPassword);
+
+            $updateUser = $this->pdo->prepare(
+                'UPDATE users
+                 SET password_hash = :password_hash, must_change_password = 0
+                 WHERE id = :user_id'
+            );
+            $updateUser->execute([
+                'password_hash' => $newHash,
+                'user_id' => $userId,
+            ]);
+
+            $markUsed = $this->pdo->prepare(
+                'UPDATE password_reset_tokens
+                 SET used_at = UTC_TIMESTAMP()
+                 WHERE user_id = :user_id AND used_at IS NULL'
+            );
+            $markUsed->execute(['user_id' => $userId]);
+
+            if ($startedTx) {
+                $this->pdo->commit();
+            }
+
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                session_regenerate_id(true);
+            }
+
+            return ['ok' => true, 'error' => null];
+        } catch (\Throwable $e) {
+            if ($startedTx && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     /**

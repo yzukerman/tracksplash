@@ -15,7 +15,11 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
   - Strictly `user_id`-scoped `src/AnalyticsService.php` with `normalizeDateRange()`, `getPortfolioSummary()`, `getPeriodLeaderboard()`, `getNewPhotoCohorts()`, `getCohortLaunchCurve()`, `getPhotoDailyTrend()`, `getSyncHealth()`, and `getSyncLogs()`
   - Authenticated, tenant-isolated JSON API endpoints in `public/index.php` (`GET /api/photo-trend`, `GET /api/cohort-curve`)
   - Transactional MariaDB integration test suite (`tests/analytics_service_test.php`) verifying period isolation, velocity, cohort medians/badges, sync health, and multi-tenant isolation
-- **Phase 3 — Dashboard, Cohorts, Photo Detail & Admin UI:** Pending
+- **Phase 3 — Dashboard, Cohorts, Photo Detail & Admin UI (Complete):**
+  - Admin user provisioning, account edits, encrypted per-user Unsplash Access Key rotation/clearing, self-demotion/deactivation guards, and password reset links/temp passwords (`src/AdminUserService.php`, `templates/admin_users.php`)
+  - Enforced `must_change_password`, self-service password change (`/account/password`), and one-time 24h SHA-256 reset token redemption (`/reset-password`) in `src/AuthService.php`
+  - Photography-first Tailwind + Alpine.js + Chart.js UI (`templates/layout.php`, `templates/dashboard.php`, `templates/cohorts.php`, `templates/photo_detail.php`, `templates/sync_log.php`, `public/assets/app.js`) with Portfolio KPI strip, New vs. Backlist split bar, sortable Period Delta Leaderboard, New Releases Spotlight cards with bar-color legend, dual-axis daily/cumulative trend charts, clickable Sync Health badge, and hoverable `(i)` metric explanation tooltips
+  - Non-destructive transactional Admin/Auth integration test suite (`tests/phase3_test.php`)
 
 ## Architecture
 
@@ -25,12 +29,19 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
 - **Web Root Isolation:** Only `public/` is served by Apache (`mod_rewrite` with `RewriteBase /`). `config/`, `cron/`, `sql/`, `src/`, and `templates/` live strictly outside the document root.
 - **Multi-Tenant Isolation:** Every photo, daily snapshot, and sync log is scoped by `user_id` from `$_SESSION['user_id']`. Per-user Unsplash Access Keys are encrypted at rest with AES-256-GCM (`src/Crypto.php`).
 
-## Analytics JSON API
+## Application Routes & JSON API
 
-All `/api/*` endpoints require an active authenticated session (returning HTTP `401` JSON otherwise) and strictly scope queries to `$_SESSION['user_id']` (returning HTTP `404` JSON if `id` does not belong to the signed-in user):
+All analytics routes and `/api/*` endpoints require an active authenticated session (redirecting HTML routes to `/login`, returning HTTP `401` JSON on `/api/*`, and enforcing `/account/password` when `must_change_password = 1`) and strictly scope queries to `$_SESSION['user_id']`:
 
-- `GET /api/photo-trend?id={photo_id}&days={30|90|all}` — returns single-photo metadata, period vs. lifetime summary metrics, and ascending daily arrays (`dates`, `views_delta`, `downloads_delta`, `views_total`, `downloads_total`, `likes_total`) for Chart.js.
-- `GET /api/cohort-curve?id={photo_id}` — returns the photo's Day-1..Day-30 cumulative views/downloads curve alongside the user's historical portfolio median curve and baseline maturity metadata.
+- `GET /` — Dashboard (Portfolio KPI Strip, New vs. Backlist split bar, date range & age filters, search, sortable Period Delta Leaderboard).
+- `GET /cohorts` — New Releases Spotlight (30/60/90d recency window, Day 7/14/30 milestones, portfolio medians, and status cards).
+- `GET /photo?id={photo_id}&days={30|90|all}` — Photo Detail drill-down with Period vs. Lifetime metrics, dual-axis Chart.js trend (`Daily` / `Cumulative`), and Day 1–30 launch curve (returns HTTP `404` if not owned by the signed-in user).
+- `GET /sync-log?limit={30|100}` — User-scoped cron sync audit log and rate-limit history.
+- `GET/POST /account/password` — Change own password (requires current password unless `must_change_password = 1`).
+- `GET/POST /reset-password?token={token}` — Public one-time 24-hour reset token redemption.
+- `GET/POST /admin/users` & `POST /admin/users/{id}/reset-password` — Admin-only (`403` for standard users) account provisioning, Unsplash portfolio/key management, activation toggles, and password resets.
+- `GET /api/photo-trend?id={photo_id}&days={30|90|all}` — JSON time-series arrays (`dates`, `views_delta`, `downloads_delta`, `views_total`, `downloads_total`, `likes_total`) for Chart.js (`404` if unowned).
+- `GET /api/cohort-curve?id={photo_id}` — JSON Day-1..Day-30 cumulative curve vs. portfolio median (`404` if unowned).
 
 ## Local Development (Docker Compose)
 
@@ -72,9 +83,10 @@ All `/api/*` endpoints require an active authenticated session (returning HTTP `
    docker compose exec web sh -c 'find src cron public templates tests -name "*.php" -print0 | xargs -0 -n1 php -l'
    ```
 
-6. **Run AnalyticsService integration tests (transactional, non-destructive):**
+6. **Run integration test suites (transactional, non-destructive):**
    ```bash
    docker compose exec web php tests/analytics_service_test.php
+   docker compose exec web php tests/phase3_test.php
    ```
 
 ## Production Setup (IONOS Shared Hosting)
