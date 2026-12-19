@@ -3,9 +3,12 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../src/Database.php';
+require_once __DIR__ . '/../src/Crypto.php';
 require_once __DIR__ . '/../src/AuthService.php';
+require_once __DIR__ . '/../src/AdminUserService.php';
 require_once __DIR__ . '/../src/AnalyticsService.php';
 
+use Tracksplash\AdminUserService;
 use Tracksplash\AnalyticsService;
 use Tracksplash\AuthService;
 use Tracksplash\Database;
@@ -23,13 +26,25 @@ $db = new Database($config['db']);
 $pdo = $db->getPdo();
 $auth = new AuthService($pdo, (string) ($config['app_env'] ?? 'local'));
 $analytics = new AnalyticsService($pdo);
+$adminUsers = new AdminUserService(
+    $pdo,
+    isset($config['app_key']) ? (string) $config['app_key'] : null,
+    (string) ($config['app_url'] ?? '')
+);
 $auth->startSession();
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $path = rtrim($path, '/') ?: '/';
 
-$render = static function (string $title, string $content, ?array $currentUser, string $csrfToken): void {
+$render = static function (
+    string $title,
+    string $content,
+    ?array $currentUser,
+    string $csrfToken,
+    ?string $activePath = null,
+    ?array $syncHealth = null
+): void {
     $pageTitle = $title;
     require __DIR__ . '/../templates/layout.php';
 };
@@ -42,9 +57,15 @@ $sendJson = static function (int $statusCode, array $payload): never {
     exit;
 };
 
+// -------------------------------------------------------------------------
+// Authentication & Password Reset (Public Routes)
+// -------------------------------------------------------------------------
+
 if ($path === '/login') {
-    if ($auth->getCurrentUser() !== null) {
-        header('Location: /');
+    $existingUser = $auth->getCurrentUser();
+    if ($existingUser !== null) {
+        $dest = (int) $existingUser['must_change_password'] === 1 ? '/account/password' : '/';
+        header('Location: ' . $dest);
         exit;
     }
 
@@ -59,7 +80,8 @@ if ($path === '/login') {
         if (!$auth->verifyCsrfToken(is_string($csrfToken) ? $csrfToken : null)) {
             $error = 'Invalid session token. Please try again.';
         } elseif ($auth->attemptLogin($emailValue, $password)) {
-            header('Location: /');
+            $dest = !empty($_SESSION['must_change_password']) ? '/account/password' : '/';
+            header('Location: ' . $dest);
             exit;
         } else {
             $error = 'Invalid email or password.';
@@ -71,7 +93,7 @@ if ($path === '/login') {
     require __DIR__ . '/../templates/login.php';
     $content = (string) ob_get_clean();
 
-    $render('Sign In — Tracksplash', $content, null, $csrfToken);
+    $render('Sign In — Tracksplash', $content, null, $csrfToken, '/login', null);
     exit;
 }
 
@@ -87,31 +109,368 @@ if ($path === '/logout' && $method === 'POST') {
     exit;
 }
 
-if ($path === '/' && $method === 'GET') {
-    $currentUser = $auth->requireAuth();
+if ($path === '/reset-password' && ($method === 'GET' || $method === 'POST')) {
+    $error = null;
+    $success = null;
+    $token = $method === 'POST'
+        ? trim((string) ($_POST['token'] ?? ''))
+        : trim((string) ($_GET['token'] ?? ''));
+
+    $tokenInfo = $auth->validateResetToken($token);
+
+    if ($method === 'POST') {
+        $csrfToken = $_POST['csrf_token'] ?? null;
+        $newPassword = (string) ($_POST['new_password'] ?? '');
+        $confirmPassword = (string) ($_POST['confirm_password'] ?? '');
+
+        if (!$auth->verifyCsrfToken(is_string($csrfToken) ? $csrfToken : null)) {
+            $error = 'Invalid session token. Please refresh and try again.';
+        } elseif ($newPassword !== $confirmPassword) {
+            $error = 'New password and confirmation do not match.';
+        } else {
+            $result = $auth->redeemResetToken($token, $newPassword);
+            if ($result['ok']) {
+                $success = 'Your password has been reset. You can now sign in with your new password.';
+                $tokenInfo = null;
+            } else {
+                $error = $result['error'];
+                $tokenInfo = $auth->validateResetToken($token);
+            }
+        }
+    }
+
+    ob_start();
     $csrfToken = $auth->getCsrfToken();
-    $e = static fn (?string $val): string => htmlspecialchars((string) $val, ENT_QUOTES, 'UTF-8');
+    require __DIR__ . '/../templates/reset_password.php';
+    $content = (string) ob_get_clean();
 
-    $unsplash = $currentUser['unsplash_username'] ? '@' . $e((string) $currentUser['unsplash_username']) : 'Not configured';
-
-    $content = '<div class="max-w-4xl mx-auto px-4 sm:px-6 py-12">'
-        . '<div class="rounded-xl border border-slate-800 bg-slate-900 p-6">'
-        . '<h1 class="text-xl font-semibold text-white">Tracksplash Phase 1 Verified</h1>'
-        . '<p class="text-sm text-slate-400 mt-2">Signed in as <strong class="text-slate-200">'
-        . $e((string) $currentUser['email']) . '</strong> (' . $e((string) $currentUser['role']) . ').</p>'
-        . '<p class="text-sm text-slate-400 mt-1">Unsplash Portfolio: <span class="text-emerald-400">'
-        . $unsplash . '</span></p>'
-        . '<p class="text-xs text-slate-500 mt-4">Dashboard & Analytics UI will be built in Phase 2 &amp; Phase 3.</p>'
-        . '</div></div>';
-
-    $render('Tracksplash', $content, $currentUser, $csrfToken);
+    $render('Reset Password — Tracksplash', $content, null, $csrfToken, '/reset-password', null);
     exit;
 }
+
+// -------------------------------------------------------------------------
+// Account Password Change (Authenticated, allowed when must_change_password = 1)
+// -------------------------------------------------------------------------
+
+if ($path === '/account/password' && ($method === 'GET' || $method === 'POST')) {
+    $currentUser = $auth->requireAuth(true);
+    $mustChangePassword = (int) $currentUser['must_change_password'] === 1;
+    $error = null;
+    $success = null;
+
+    if ($method === 'POST') {
+        $csrfToken = $_POST['csrf_token'] ?? null;
+        $currentPassword = isset($_POST['current_password']) ? (string) $_POST['current_password'] : null;
+        $newPassword = (string) ($_POST['new_password'] ?? '');
+        $confirmPassword = (string) ($_POST['confirm_password'] ?? '');
+
+        if (!$auth->verifyCsrfToken(is_string($csrfToken) ? $csrfToken : null)) {
+            $error = 'Invalid session token. Please try again.';
+        } elseif ($newPassword !== $confirmPassword) {
+            $error = 'New password and confirmation do not match.';
+        } else {
+            $result = $auth->changeOwnPassword(
+                (int) $currentUser['id'],
+                $currentPassword,
+                $newPassword,
+                $mustChangePassword
+            );
+            if ($result['ok']) {
+                $mustChangePassword = false;
+                $currentUser['must_change_password'] = 0;
+                $success = 'Your password has been updated.';
+            } else {
+                $error = $result['error'];
+            }
+        }
+    }
+
+    $syncHealth = $analytics->getSyncHealth((int) $currentUser['id']);
+    $csrfToken = $auth->getCsrfToken();
+
+    ob_start();
+    require __DIR__ . '/../templates/account_password.php';
+    $content = (string) ob_get_clean();
+
+    $render('Change Password — Tracksplash', $content, $currentUser, $csrfToken, '/account/password', $syncHealth);
+    exit;
+}
+
+// -------------------------------------------------------------------------
+// Admin User Management (Admin-Only, Strict RBAC)
+// -------------------------------------------------------------------------
+
+if ($path === '/admin/users' && ($method === 'GET' || $method === 'POST')) {
+    $currentUser = $auth->requireAdmin();
+    $actingAdminId = (int) $currentUser['id'];
+
+    if ($method === 'POST') {
+        $csrfToken = $_POST['csrf_token'] ?? null;
+        if (!$auth->verifyCsrfToken(is_string($csrfToken) ? $csrfToken : null)) {
+            http_response_code(403);
+            exit('Invalid CSRF token.');
+        }
+
+        $action = (string) ($_POST['action'] ?? '');
+        $flash = ['error' => null, 'success' => null, 'one_time_secret' => null];
+
+        if ($action === 'create') {
+            $res = $adminUsers->createUser(
+                (string) ($_POST['email'] ?? ''),
+                (string) ($_POST['role'] ?? 'user'),
+                isset($_POST['unsplash_username']) ? (string) $_POST['unsplash_username'] : null,
+                isset($_POST['unsplash_access_key']) ? (string) $_POST['unsplash_access_key'] : null
+            );
+            if ($res['ok']) {
+                $flash['success'] = 'Created account for ' . (string) $res['email'] . '.';
+                $flash['one_time_secret'] = [
+                    'title' => 'Temporary Password for ' . (string) $res['email'],
+                    'subtitle' => 'Share this temporary password securely. The user will be forced to change it on first login.',
+                    'value' => (string) $res['temp_password'],
+                ];
+            } else {
+                $flash['error'] = $res['error'];
+            }
+        } elseif ($action === 'update') {
+            $targetId = (int) ($_POST['user_id'] ?? 0);
+            $res = $adminUsers->updateUser(
+                $actingAdminId,
+                $targetId,
+                (string) ($_POST['role'] ?? 'user'),
+                isset($_POST['unsplash_username']) ? (string) $_POST['unsplash_username'] : null,
+                isset($_POST['unsplash_access_key']) ? (string) $_POST['unsplash_access_key'] : null,
+                !empty($_POST['clear_unsplash_key']),
+                !empty($_POST['is_active'])
+            );
+            if ($res['ok']) {
+                $flash['success'] = 'User account updated.';
+            } else {
+                $flash['error'] = $res['error'];
+            }
+        } elseif ($action === 'toggle_active') {
+            $targetId = (int) ($_POST['user_id'] ?? 0);
+            $res = $adminUsers->toggleActive($actingAdminId, $targetId);
+            if ($res['ok']) {
+                $flash['success'] = !empty($res['is_active'])
+                    ? 'User account activated.'
+                    : 'User account deactivated.';
+            } else {
+                $flash['error'] = $res['error'];
+            }
+        } else {
+            $flash['error'] = 'Unknown admin action.';
+        }
+
+        $_SESSION['admin_flash'] = $flash;
+        header('Location: /admin/users');
+        exit;
+    }
+
+    $flash = $_SESSION['admin_flash'] ?? [];
+    unset($_SESSION['admin_flash']);
+
+    $error = is_string($flash['error'] ?? null) ? $flash['error'] : null;
+    $success = is_string($flash['success'] ?? null) ? $flash['success'] : null;
+    $oneTimeSecret = is_array($flash['one_time_secret'] ?? null) ? $flash['one_time_secret'] : null;
+
+    $users = $adminUsers->listUsers();
+    $syncHealth = $analytics->getSyncHealth($actingAdminId);
+    $csrfToken = $auth->getCsrfToken();
+
+    ob_start();
+    require __DIR__ . '/../templates/admin_users.php';
+    $content = (string) ob_get_clean();
+
+    $render('Admin Users — Tracksplash', $content, $currentUser, $csrfToken, '/admin/users', $syncHealth);
+    exit;
+}
+
+if (preg_match('#^/admin/users/(\d+)/reset-password$#', $path, $matches) === 1 && $method === 'POST') {
+    $currentUser = $auth->requireAdmin();
+    $csrfToken = $_POST['csrf_token'] ?? null;
+    if (!$auth->verifyCsrfToken(is_string($csrfToken) ? $csrfToken : null)) {
+        http_response_code(403);
+        exit('Invalid CSRF token.');
+    }
+
+    $targetId = (int) $matches[1];
+    $mode = (string) ($_POST['mode'] ?? 'token');
+    $res = $adminUsers->resetUserPassword((int) $currentUser['id'], $targetId, $mode);
+
+    $flash = ['error' => null, 'success' => null, 'one_time_secret' => null];
+    if ($res['ok']) {
+        if (($res['mode'] ?? 'token') === 'temp_password') {
+            $flash['success'] = 'Temporary password issued for ' . (string) $res['email'] . '.';
+            $flash['one_time_secret'] = [
+                'title' => 'Temporary Password for ' . (string) $res['email'],
+                'subtitle' => 'The user will be required to change this password immediately after signing in.',
+                'value' => (string) $res['temp_password'],
+            ];
+        } else {
+            $flash['success'] = 'One-time 24-hour password reset link generated for ' . (string) $res['email'] . '.';
+            $flash['one_time_secret'] = [
+                'title' => 'One-Time Reset Link for ' . (string) $res['email'] . ' (expires in 24h)',
+                'subtitle' => 'Stored as a SHA-256 hash; valid for a single use.',
+                'value' => (string) $res['reset_url'],
+            ];
+        }
+    } else {
+        $flash['error'] = $res['error'];
+    }
+
+    $_SESSION['admin_flash'] = $flash;
+    header('Location: /admin/users');
+    exit;
+}
+
+// -------------------------------------------------------------------------
+// Analytics Pages (Strictly Scoped to $_SESSION['user_id'])
+// -------------------------------------------------------------------------
+
+if ($path === '/' && $method === 'GET') {
+    $currentUser = $auth->requireAuth();
+    $userId = (int) $currentUser['id'];
+
+    $presetParam = isset($_GET['preset']) ? trim((string) $_GET['preset']) : '';
+    $startParam = isset($_GET['start']) ? trim((string) $_GET['start']) : null;
+    $endParam = isset($_GET['end']) ? trim((string) $_GET['end']) : null;
+
+    if (in_array($presetParam, ['7', '30', '90'], true)) {
+        $range = $analytics->normalizeDateRange(null, null, (int) $presetParam);
+        $activePreset = $presetParam;
+    } elseif ($startParam !== null && $startParam !== '' && $endParam !== null && $endParam !== '') {
+        $range = $analytics->normalizeDateRange($startParam, $endParam, 30);
+        $todayStr = gmdate('Y-m-d');
+        $activePreset = ($range['end'] === $todayStr && in_array($range['days'], [7, 30, 90], true))
+            ? (string) $range['days']
+            : 'custom';
+    } else {
+        $range = $analytics->normalizeDateRange(null, null, 30);
+        $activePreset = '30';
+    }
+
+    $ageRaw = isset($_GET['age']) ? strtolower(trim((string) $_GET['age'])) : 'all';
+    $age = in_array($ageRaw, ['30', '60', '90'], true) ? $ageRaw : 'all';
+
+    $allowedSorts = ['period_views', 'period_downloads', 'download_rate', 'daily_velocity', 'lifetime_views', 'uploaded_at'];
+    $sortRaw = isset($_GET['sort']) ? strtolower(trim((string) $_GET['sort'])) : 'period_views';
+    $sort = in_array($sortRaw, $allowedSorts, true) ? $sortRaw : 'period_views';
+
+    $dirRaw = isset($_GET['dir']) ? strtolower(trim((string) $_GET['dir'])) : 'desc';
+    $dir = $dirRaw === 'asc' ? 'asc' : 'desc';
+
+    $q = isset($_GET['q']) ? trim((string) $_GET['q']) : '';
+
+    $summary = $analytics->getPortfolioSummary($userId, $range['start'], $range['end']);
+    $leaderboard = $analytics->getPeriodLeaderboard($userId, $range['start'], $range['end'], [
+        'age' => $age,
+        'sort' => $sort,
+        'dir' => $dir,
+        'q' => $q,
+    ]);
+
+    $filters = [
+        'start' => $range['start'],
+        'end' => $range['end'],
+        'days' => $range['days'],
+        'preset' => $activePreset,
+        'age' => $age,
+        'sort' => $sort,
+        'dir' => $dir,
+        'q' => $q,
+    ];
+
+    $csrfToken = $auth->getCsrfToken();
+
+    ob_start();
+    require __DIR__ . '/../templates/dashboard.php';
+    $content = (string) ob_get_clean();
+
+    $render('Dashboard — Tracksplash', $content, $currentUser, $csrfToken, '/', $summary['sync_health']);
+    exit;
+}
+
+if ($path === '/cohorts' && $method === 'GET') {
+    $currentUser = $auth->requireAuth();
+    $userId = (int) $currentUser['id'];
+
+    $window = (int) ($_GET['window'] ?? 30);
+    $milestone = (int) ($_GET['milestone'] ?? 30);
+
+    $cohorts = $analytics->getNewPhotoCohorts($userId, $window, $milestone);
+    $syncHealth = $analytics->getSyncHealth($userId);
+    $csrfToken = $auth->getCsrfToken();
+
+    ob_start();
+    require __DIR__ . '/../templates/cohorts.php';
+    $content = (string) ob_get_clean();
+
+    $render('New Releases Spotlight — Tracksplash', $content, $currentUser, $csrfToken, '/cohorts', $syncHealth);
+    exit;
+}
+
+if ($path === '/photo' && $method === 'GET') {
+    $currentUser = $auth->requireAuth();
+    $userId = (int) $currentUser['id'];
+
+    $photoId = trim((string) ($_GET['id'] ?? ''));
+    $days = (string) ($_GET['days'] ?? '30');
+
+    $trend = $photoId !== '' ? $analytics->getPhotoDailyTrend($userId, $photoId, $days) : null;
+    if ($trend === null) {
+        http_response_code(404);
+        $syncHealth = $analytics->getSyncHealth($userId);
+        $csrfToken = $auth->getCsrfToken();
+        $content = '<div class="max-w-xl mx-auto px-4 py-16 text-center">'
+            . '<h1 class="text-xl font-semibold text-white">Photo Not Found</h1>'
+            . '<p class="text-sm text-slate-400 mt-2">This photo does not exist in your tracked portfolio.</p>'
+            . '<a href="/" class="inline-block mt-5 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white">Back to Dashboard</a>'
+            . '</div>';
+        $render('Not Found — Tracksplash', $content, $currentUser, $csrfToken, '/photo', $syncHealth);
+        exit;
+    }
+
+    $syncHealth = $analytics->getSyncHealth($userId);
+    $csrfToken = $auth->getCsrfToken();
+
+    ob_start();
+    require __DIR__ . '/../templates/photo_detail.php';
+    $content = (string) ob_get_clean();
+
+    $render('Photo Detail — Tracksplash', $content, $currentUser, $csrfToken, '/photo', $syncHealth);
+    exit;
+}
+
+if ($path === '/sync-log' && $method === 'GET') {
+    $currentUser = $auth->requireAuth();
+    $userId = (int) $currentUser['id'];
+
+    $limit = (int) ($_GET['limit'] ?? 30);
+    $limit = max(1, min(200, $limit));
+
+    $syncHealth = $analytics->getSyncHealth($userId);
+    $logs = $analytics->getSyncLogs($userId, $limit);
+    $csrfToken = $auth->getCsrfToken();
+
+    ob_start();
+    require __DIR__ . '/../templates/sync_log.php';
+    $content = (string) ob_get_clean();
+
+    $render('Sync Log — Tracksplash', $content, $currentUser, $csrfToken, '/sync-log', $syncHealth);
+    exit;
+}
+
+// -------------------------------------------------------------------------
+// JSON Analytics APIs (Authenticated, Strictly Scoped to $_SESSION['user_id'])
+// -------------------------------------------------------------------------
 
 if ($path === '/api/photo-trend' && $method === 'GET') {
     $currentUser = $auth->getCurrentUser();
     if ($currentUser === null) {
         $sendJson(401, ['error' => 'Unauthorized']);
+    }
+    if ((int) $currentUser['must_change_password'] === 1) {
+        $sendJson(403, ['error' => 'Password change required']);
     }
 
     $photoId = trim((string) ($_GET['id'] ?? ''));
@@ -132,6 +491,9 @@ if ($path === '/api/cohort-curve' && $method === 'GET') {
     $currentUser = $auth->getCurrentUser();
     if ($currentUser === null) {
         $sendJson(401, ['error' => 'Unauthorized']);
+    }
+    if ((int) $currentUser['must_change_password'] === 1) {
+        $sendJson(403, ['error' => 'Password change required']);
     }
 
     $photoId = trim((string) ($_GET['id'] ?? ''));
