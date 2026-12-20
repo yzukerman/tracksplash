@@ -173,6 +173,51 @@ if ($path === '/logout' && $method === 'POST') {
     exit;
 }
 
+if ($path === '/forgot-password' && ($method === 'GET' || $method === 'POST')) {
+    $existingUser = $auth->getCurrentUser();
+    if ($existingUser !== null) {
+        $dest = (int) $existingUser['must_change_password'] === 1 ? '/account/password' : '/';
+        header('Location: ' . $dest);
+        exit;
+    }
+
+    $error = null;
+    if ($method === 'POST') {
+        $csrfToken = $_POST['csrf_token'] ?? null;
+        $rawInput = trim((string) ($_POST['token_input'] ?? ''));
+
+        if (!$auth->verifyCsrfToken(is_string($csrfToken) ? $csrfToken : null)) {
+            $error = 'Invalid session token. Please refresh and try again.';
+        } else {
+            $extractedToken = $rawInput;
+            if (str_contains($rawInput, 'token=')) {
+                $query = parse_url($rawInput, PHP_URL_QUERY);
+                if (is_string($query)) {
+                    parse_str($query, $parsedQuery);
+                    if (is_string($parsedQuery['token'] ?? null)) {
+                        $extractedToken = trim($parsedQuery['token']);
+                    }
+                }
+            }
+
+            if ($extractedToken === '') {
+                $error = 'Please enter a password reset token or link.';
+            } else {
+                header('Location: /reset-password?token=' . urlencode($extractedToken));
+                exit;
+            }
+        }
+    }
+
+    ob_start();
+    $csrfToken = $auth->getCsrfToken();
+    require __DIR__ . '/../templates/forgot_password.php';
+    $content = (string) ob_get_clean();
+
+    $render('Forgot Password — Tracksplash', $content, null, $csrfToken, '/forgot-password', null);
+    exit;
+}
+
 if ($path === '/reset-password' && ($method === 'GET' || $method === 'POST')) {
     $error = null;
     $success = null;
