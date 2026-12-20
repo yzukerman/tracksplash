@@ -395,22 +395,47 @@ if ($path === '/' && $method === 'GET') {
     $currentUser = $auth->requireAuth();
     $userId = (int) $currentUser['id'];
 
-    $presetParam = isset($_GET['preset']) ? trim((string) $_GET['preset']) : '';
+    $dataSpan = $analytics->getPortfolioDataSpan($userId);
+    $portfolioDataDays = (int) $dataSpan['data_days'];
+    $enabledPresets = ['all'];
+    if ($portfolioDataDays >= 7) {
+        $enabledPresets[] = '7';
+    }
+    if ($portfolioDataDays >= 30) {
+        $enabledPresets[] = '30';
+    }
+    if ($portfolioDataDays >= 90) {
+        $enabledPresets[] = '90';
+    }
+
+    $presetParam = isset($_GET['preset']) ? strtolower(trim((string) $_GET['preset'])) : '';
     $startParam = isset($_GET['start']) ? trim((string) $_GET['start']) : null;
     $endParam = isset($_GET['end']) ? trim((string) $_GET['end']) : null;
 
-    if (in_array($presetParam, ['7', '30', '90'], true)) {
+    $minDataDays = null;
+    if (in_array($presetParam, ['7', '30', '90'], true) && in_array($presetParam, $enabledPresets, true)) {
         $range = $analytics->normalizeDateRange(null, null, (int) $presetParam);
         $activePreset = $presetParam;
+        $minDataDays = (int) $presetParam;
+    } elseif ($presetParam === 'all') {
+        $range = $analytics->normalizeDateRange($dataSpan['first_stat_date'], $dataSpan['last_stat_date'], 30);
+        $activePreset = 'all';
     } elseif ($startParam !== null && $startParam !== '' && $endParam !== null && $endParam !== '') {
         $range = $analytics->normalizeDateRange($startParam, $endParam, 30);
         $todayStr = gmdate('Y-m-d');
-        $activePreset = ($range['end'] === $todayStr && in_array($range['days'], [7, 30, 90], true))
-            ? (string) $range['days']
-            : 'custom';
-    } else {
+        if ($range['end'] === $todayStr && in_array((string) $range['days'], ['7', '30', '90'], true) && in_array((string) $range['days'], $enabledPresets, true)) {
+            $activePreset = (string) $range['days'];
+            $minDataDays = $range['days'];
+        } else {
+            $activePreset = 'custom';
+        }
+    } elseif (in_array('30', $enabledPresets, true)) {
         $range = $analytics->normalizeDateRange(null, null, 30);
         $activePreset = '30';
+        $minDataDays = 30;
+    } else {
+        $range = $analytics->normalizeDateRange($dataSpan['first_stat_date'], $dataSpan['last_stat_date'], 30);
+        $activePreset = 'all';
     }
 
     $ageRaw = isset($_GET['age']) ? strtolower(trim((string) $_GET['age'])) : 'all';
@@ -431,6 +456,7 @@ if ($path === '/' && $method === 'GET') {
         'sort' => $sort,
         'dir' => $dir,
         'q' => $q,
+        'min_data_days' => $minDataDays,
     ]);
 
     $filters = [
@@ -442,6 +468,7 @@ if ($path === '/' && $method === 'GET') {
         'sort' => $sort,
         'dir' => $dir,
         'q' => $q,
+        'min_data_days' => $minDataDays,
     ];
 
     $csrfToken = $auth->getCsrfToken();

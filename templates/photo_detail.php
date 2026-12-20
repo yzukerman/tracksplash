@@ -39,7 +39,7 @@ $title = $photo['description'] !== null && trim((string) $photo['description']) 
 $windowLabel = match ($window) {
     '7' => 'Last 7 Days',
     '90' => 'Last 90 Days',
-    'all' => 'Lifetime',
+    'all' => 'All Data Available',
     default => 'Last 30 Days',
 };
 
@@ -49,7 +49,7 @@ $windowButtons = [
     ['key' => '7', 'label' => '7D', 'min_age' => 7],
     ['key' => '30', 'label' => '30D', 'min_age' => 30],
     ['key' => '90', 'label' => '90D', 'min_age' => 90],
-    ['key' => 'all', 'label' => 'Lifetime', 'min_age' => 0],
+    ['key' => 'all', 'label' => 'All Data Available', 'min_age' => 0],
 ];
 
 $infoIcon = static function (string $text) use ($e): string {
@@ -211,7 +211,7 @@ $infoIcon = static function (string $text) use ($e): string {
                     <div class="rounded-lg bg-slate-950/70 border border-slate-800/70 p-3">
                         <div class="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-500">
                             Period Views
-                            <?= $infoIcon('Sum of daily view deltas earned by this photo during the selected window (7D, 30D, 90D, or Lifetime).') ?>
+                            <?= $infoIcon('Sum of daily view deltas earned by this photo during the selected window (7D, 30D, 90D, or All Data Available).') ?>
                         </div>
                         <div id="metric-period-views" class="text-xl font-semibold text-white tabular-nums mt-1">
                             <?= number_format((int) $summary['period_views']) ?>

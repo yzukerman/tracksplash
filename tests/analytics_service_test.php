@@ -339,6 +339,21 @@ try {
     $assertSame(2, count($lbPage), 'Limit 2 returns 2 rows');
     $assertSame('new_mid', $lbPage[0]['photo_id'], 'Offset 1 starts at new_mid');
 
+    // Verify getPortfolioDataSpan() and min_data_days relevance filtering
+    $spanA = $analytics->getPortfolioDataSpan($userA);
+    $assertSame('2026-04-01', $spanA['first_stat_date'], 'User A first_stat_date is 2026-04-01');
+    $assertSame('2026-06-30', $spanA['last_stat_date'], 'User A last_stat_date is 2026-06-30');
+    $assertSame(91, $spanA['data_days'], 'User A portfolio data_days = 91');
+
+    // new_mid only has 4 days of data (Jun 27..30) and age_days = 3, so min_data_days = 7 excludes it
+    $lbMin7 = $analytics->getPeriodLeaderboard($userA, '2026-06-24', '2026-06-30', ['min_data_days' => 7]);
+    $min7Ids = array_column($lbMin7, 'photo_id');
+    $assertTrue(!in_array('new_mid', $min7Ids, true), 'min_data_days=7 excludes 3d-old new_mid');
+    $assertTrue(in_array('new_fast', $min7Ids, true), 'min_data_days=7 keeps 10d-old new_fast');
+
+    // Clamped daily_velocity in leaderboard: new_fast in [2026-06-24..2026-06-30] has snapshots Jun 27..30 (4 days) => 400 / 4 = 100.0
+    $assertSame(100.0, $lbDefault[0]['daily_velocity'], 'Clamped leaderboard daily_velocity for new_fast = 100.0');
+
     // =========================================================================
     // TEST C: getNewPhotoCohorts() & getCohortLaunchCurve()
     // =========================================================================

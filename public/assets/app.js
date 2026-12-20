@@ -67,7 +67,7 @@
             '7': 'Last 7 Days',
             '30': 'Last 30 Days',
             '90': 'Last 90 Days',
-            'all': 'Lifetime'
+            'all': 'All Data Available'
         };
 
         function updateActiveButtons() {

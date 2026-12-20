@@ -107,6 +107,40 @@ final class AnalyticsService
     }
 
     /**
+     * Returns the user's overall tracked snapshot date span across photo_stats_daily.
+     *
+     * @return array{first_stat_date: ?string, last_stat_date: ?string, data_days: int}
+     */
+    public function getPortfolioDataSpan(int $userId): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT MIN(stat_date) AS first_stat_date, MAX(stat_date) AS last_stat_date
+             FROM photo_stats_daily
+             WHERE user_id = :user_id'
+        );
+        $stmt->execute(['user_id' => $userId]);
+        $row = $stmt->fetch();
+
+        $first = ($row !== false && $row['first_stat_date'] !== null) ? (string) $row['first_stat_date'] : null;
+        $last = ($row !== false && $row['last_stat_date'] !== null) ? (string) $row['last_stat_date'] : null;
+
+        $dataDays = 0;
+        if ($first !== null && $last !== null) {
+            $firstDt = $this->parseDateOrNull($first);
+            $lastDt = $this->parseDateOrNull($last);
+            if ($firstDt !== null && $lastDt !== null && $lastDt >= $firstDt) {
+                $dataDays = (int) $firstDt->diff($lastDt)->days + 1;
+            }
+        }
+
+        return [
+            'first_stat_date' => $first,
+            'last_stat_date' => $last,
+            'data_days' => $dataDays,
+        ];
+    }
+
+    /**
      * Returns portfolio-level KPIs for [startDate, endDate], period-over-period
      * percentage changes vs. the immediately preceding equal-length window,
      * New (<= 30d) vs. Backlist traffic split, and sync health indicator.
@@ -251,6 +285,9 @@ final class AnalyticsService
         $orderDir = $dirRaw === 'asc' ? 'ASC' : 'DESC';
 
         $ageFilter = $this->parseAgeFilter($options['age'] ?? 'all');
+        $minDataDays = isset($options['min_data_days']) && is_numeric($options['min_data_days']) && (int) $options['min_data_days'] > 0
+            ? (int) $options['min_data_days']
+            : null;
         $query = is_string($options['q'] ?? null) ? trim($options['q']) : '';
 
         $limit = isset($options['limit']) && is_numeric($options['limit'])
@@ -263,15 +300,10 @@ final class AnalyticsService
         $whereClauses = ['p.user_id = :uid_photos', 'p.is_active = 1'];
         $params = [
             'today_age' => $todayStr,
-            'end_active_check' => $range['end'],
-            'end_active_diff' => $range['end'],
-            'start_active' => $range['start'],
-            'end_vel_check' => $range['end'],
-            'end_vel_diff' => $range['end'],
-            'start_vel' => $range['start'],
             'uid_period' => $userId,
             'start_period' => $range['start'],
             'end_period' => $range['end'],
+            'uid_span' => $userId,
             'uid_latest_max' => $userId,
             'uid_latest_row' => $userId,
             'uid_photos' => $userId,
@@ -283,12 +315,25 @@ final class AnalyticsService
             $params['max_age_days'] = $ageFilter;
         }
 
+        if ($minDataDays !== null) {
+            $whereClauses[] = 'GREATEST(0, DATEDIFF(:today_min_age, DATE(p.uploaded_at))) >= :min_age_days';
+            $whereClauses[] = 'COALESCE(span.total_data_days, 0) >= :min_span_days';
+            $params['today_min_age'] = $todayStr;
+            $params['min_age_days'] = $minDataDays;
+            $params['min_span_days'] = $minDataDays;
+        }
+
         if ($query !== '') {
             $likePattern = '%' . $this->escapeLikePattern($query) . '%';
             $whereClauses[] = "(COALESCE(p.description, '') LIKE :search_desc ESCAPE '!' OR p.slug LIKE :search_slug ESCAPE '!')";
             $params['search_desc'] = $likePattern;
             $params['search_slug'] = $likePattern;
         }
+
+        $activeDaysExpr = 'CASE
+            WHEN ps.first_in_period IS NULL OR DATE(p.uploaded_at) > ps.last_in_period THEN 0
+            ELSE GREATEST(0, DATEDIFF(ps.last_in_period, GREATEST(ps.first_in_period, DATE(p.uploaded_at))) + 1)
+        END';
 
         $sql = 'SELECT
                 p.photo_id,
@@ -298,10 +343,7 @@ final class AnalyticsService
                 p.unsplash_url,
                 p.uploaded_at,
                 GREATEST(0, DATEDIFF(:today_age, DATE(p.uploaded_at))) AS age_days,
-                CASE
-                    WHEN DATE(p.uploaded_at) > :end_active_check THEN 0
-                    ELSE DATEDIFF(:end_active_diff, GREATEST(:start_active, DATE(p.uploaded_at))) + 1
-                END AS active_days,
+                ' . $activeDaysExpr . ' AS active_days,
                 COALESCE(ps.tracked_days, 0) AS tracked_days,
                 COALESCE(ps.period_views, 0) AS period_views,
                 COALESCE(ps.period_downloads, 0) AS period_downloads,
@@ -311,8 +353,9 @@ final class AnalyticsService
                     ELSE 0.0
                 END AS download_rate,
                 CASE
-                    WHEN DATE(p.uploaded_at) > :end_vel_check THEN 0.0
-                    ELSE COALESCE(ps.period_views, 0) / (DATEDIFF(:end_vel_diff, GREATEST(:start_vel, DATE(p.uploaded_at))) + 1)
+                    WHEN (' . $activeDaysExpr . ') > 0
+                        THEN COALESCE(ps.period_views, 0) / (' . $activeDaysExpr . ')
+                    ELSE 0.0
                 END AS daily_velocity,
                 COALESCE(lt.views_total, 0) AS lifetime_views,
                 COALESCE(lt.downloads_total, 0) AS lifetime_downloads,
@@ -323,12 +366,22 @@ final class AnalyticsService
                     photo_id,
                     SUM(views_delta) AS period_views,
                     SUM(downloads_delta) AS period_downloads,
-                    COUNT(*) AS tracked_days
+                    COUNT(*) AS tracked_days,
+                    MIN(stat_date) AS first_in_period,
+                    MAX(stat_date) AS last_in_period
                 FROM photo_stats_daily
                 WHERE user_id = :uid_period
                   AND stat_date BETWEEN :start_period AND :end_period
                 GROUP BY photo_id
             ) ps ON ps.photo_id = p.photo_id
+            LEFT JOIN (
+                SELECT
+                    photo_id,
+                    DATEDIFF(MAX(stat_date), MIN(stat_date)) + 1 AS total_data_days
+                FROM photo_stats_daily
+                WHERE user_id = :uid_span
+                GROUP BY photo_id
+            ) span ON span.photo_id = p.photo_id
             LEFT JOIN (
                 SELECT
                     s1.photo_id,

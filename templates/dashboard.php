@@ -8,10 +8,27 @@ declare(strict_types=1);
  *
  * @var array<string, mixed> $summary
  * @var array<int, array<string, mixed>> $leaderboard
- * @var array{start: string, end: string, days: int, preset: string, age: string, sort: string, dir: string, q: string} $filters
+ * @var array{start: string, end: string, days: int, preset: string, age: string, sort: string, dir: string, q: string, min_data_days?: ?int} $filters
  * @var array<string, mixed> $currentUser
+ * @var array{first_stat_date: ?string, last_stat_date: ?string, data_days: int}|null $dataSpan
+ * @var array<int, string>|null $enabledPresets
  */
 $e = static fn (?string $val): string => htmlspecialchars((string) $val, ENT_QUOTES, 'UTF-8');
+
+$dataSpan = is_array($dataSpan ?? null) ? $dataSpan : ['first_stat_date' => null, 'last_stat_date' => null, 'data_days' => 0];
+$portfolioDataDays = (int) ($dataSpan['data_days'] ?? 0);
+if (!is_array($enabledPresets ?? null)) {
+    $enabledPresets = ['all'];
+    if ($portfolioDataDays >= 7) {
+        $enabledPresets[] = '7';
+    }
+    if ($portfolioDataDays >= 30) {
+        $enabledPresets[] = '30';
+    }
+    if ($portfolioDataDays >= 90) {
+        $enabledPresets[] = '90';
+    }
+}
 
 $buildUrl = static function (array $overrides = []) use ($filters): string {
     $params = array_merge([
@@ -96,6 +113,9 @@ $range = $summary['range'];
                 <?php endif; ?>
                 <?= $e((string) $range['start']) ?> to <?= $e((string) $range['end']) ?>
                 (<?= (int) $range['days'] ?> <?= (int) $range['days'] === 1 ? 'day' : 'days' ?>, vs. <?= $e((string) $range['prev_start']) ?> – <?= $e((string) $range['prev_end']) ?>)
+                <?php if (!empty($dataSpan['first_stat_date'])): ?>
+                    · <span class="text-slate-500">Data available since <?= $e((string) $dataSpan['first_stat_date']) ?></span>
+                <?php endif; ?>
             </p>
         </div>
         <div class="text-xs text-slate-400 tabular-nums">
@@ -208,12 +228,31 @@ $range = $summary['range'];
             <!-- Date Presets -->
             <div class="flex flex-wrap items-center gap-1.5">
                 <span class="text-xs text-slate-500 mr-1 uppercase tracking-wider">Range</span>
-                <?php foreach (['7' => '7D', '30' => '30D', '90' => '90D'] as $daysVal => $label): ?>
-                    <?php $active = $filters['preset'] === $daysVal; ?>
-                    <a
-                        href="<?= $e($buildUrl(['preset' => $daysVal])) ?>"
-                        class="px-2.5 py-1 rounded-lg text-xs font-medium transition <?= $active ? 'bg-emerald-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white' ?>"
-                    ><?= $e($label) ?></a>
+                <?php
+                $presetButtons = [
+                    ['key' => '7', 'label' => '7D', 'min_days' => 7],
+                    ['key' => '30', 'label' => '30D', 'min_days' => 30],
+                    ['key' => '90', 'label' => '90D', 'min_days' => 90],
+                    ['key' => 'all', 'label' => 'All Data Available', 'min_days' => 0],
+                ];
+                ?>
+                <?php foreach ($presetButtons as $btn): ?>
+                    <?php
+                    $isEnabled = in_array($btn['key'], $enabledPresets, true);
+                    $active = $filters['preset'] === $btn['key'];
+                    ?>
+                    <?php if (!$isEnabled): ?>
+                        <span
+                            aria-disabled="true"
+                            title="Requires at least <?= (int) $btn['min_days'] ?> days of tracked data"
+                            class="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-900/40 text-slate-600 opacity-45 cursor-not-allowed select-none"
+                        ><?= $e($btn['label']) ?></span>
+                    <?php else: ?>
+                        <a
+                            href="<?= $e($buildUrl(['preset' => $btn['key']])) ?>"
+                            class="px-2.5 py-1 rounded-lg text-xs font-medium transition <?= $active ? 'bg-emerald-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white' ?>"
+                        ><?= $e($btn['label']) ?></a>
+                    <?php endif; ?>
                 <?php endforeach; ?>
                 <button
                     type="button"
@@ -391,8 +430,13 @@ $range = $summary['range'];
                     </tbody>
                 </table>
             </div>
-            <div class="px-4 py-2.5 border-t border-slate-800/80 bg-slate-900/80 text-xs text-slate-500 flex items-center justify-between">
-                <span>Showing <?= number_format(count($leaderboard)) ?> <?= count($leaderboard) === 1 ? 'photo' : 'photos' ?></span>
+            <div class="px-4 py-2.5 border-t border-slate-800/80 bg-slate-900/80 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                    Showing <?= number_format(count($leaderboard)) ?> <?= count($leaderboard) === 1 ? 'photo' : 'photos' ?>
+                    <?php if (!empty($filters['min_data_days'])): ?>
+                        (with ≥ <?= (int) $filters['min_data_days'] ?> days of tracked data)
+                    <?php endif; ?>
+                </span>
                 <span>Click any row to inspect daily trends &amp; cohort curve</span>
             </div>
         <?php endif; ?>
