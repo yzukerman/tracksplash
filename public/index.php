@@ -478,11 +478,12 @@ if ($path === '/photo' && $method === 'GET') {
     $userId = (int) $currentUser['id'];
 
     $photoId = trim((string) ($_GET['id'] ?? ''));
-    $days = (string) ($_GET['days'] ?? '30');
+    $requestedDays = isset($_GET['days']) ? strtolower(trim((string) $_GET['days'])) : '';
     $from = (($_GET['from'] ?? '') === 'cohorts') ? 'cohorts' : 'dashboard';
     $activeNavPath = $from === 'cohorts' ? '/cohorts' : '/';
 
-    $trend = $photoId !== '' ? $analytics->getPhotoDailyTrend($userId, $photoId, $days) : null;
+    $initialLookupDays = in_array($requestedDays, ['7', '30', '90', 'all'], true) ? $requestedDays : '30';
+    $trend = $photoId !== '' ? $analytics->getPhotoDailyTrend($userId, $photoId, $initialLookupDays) : null;
     if ($trend === null) {
         http_response_code(404);
         $syncHealth = $analytics->getSyncHealth($userId);
@@ -494,6 +495,34 @@ if ($path === '/photo' && $method === 'GET') {
             . '</div>';
         $render('Not Found — Tracksplash', $content, $currentUser, $csrfToken, $activeNavPath, $syncHealth);
         exit;
+    }
+
+    // Data- and age-gated window availability (uses the smaller of photo age and tracked data span):
+    //   < 7d:       Lifetime only
+    //   7d..29d:    7D / Lifetime
+    //   30d..89d:   7D / 30D / Lifetime
+    //   >= 90d:     7D / 30D / 90D / Lifetime
+    $ageDays = (int) $trend['photo']['age_days'];
+    $dataDays = (int) ($trend['photo']['data_days'] ?? 0);
+    $availableDays = min($ageDays, $dataDays);
+
+    $enabledWindows = ['all'];
+    if ($availableDays >= 7) {
+        $enabledWindows[] = '7';
+    }
+    if ($availableDays >= 30) {
+        $enabledWindows[] = '30';
+    }
+    if ($availableDays >= 90) {
+        $enabledWindows[] = '90';
+    }
+
+    $resolvedDays = in_array($requestedDays, $enabledWindows, true)
+        ? $requestedDays
+        : (in_array('30', $enabledWindows, true) ? '30' : 'all');
+
+    if ($resolvedDays !== $trend['window']) {
+        $trend = $analytics->getPhotoDailyTrend($userId, $photoId, $resolvedDays) ?? $trend;
     }
 
     $syncHealth = $analytics->getSyncHealth($userId);

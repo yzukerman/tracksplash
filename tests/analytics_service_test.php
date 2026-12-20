@@ -401,6 +401,20 @@ try {
     $assertSame([100, 300, 500, 700], $trendA['views_total'], 'Trend cumulative views_total');
     $assertSame(700, $trendA['summary']['lifetime_views'], 'Trend lifetime views');
     $assertSame(700, $trendA['summary']['period_views'], 'Trend 30d period views');
+    $assertSame('2026-06-20', $trendA['photo']['first_stat_date'], 'Trend exposes first_stat_date');
+    $assertSame(11, $trendA['photo']['data_days'], 'Trend exposes tracked data_days (Jun 20..30 = 11)');
+
+    // Verify 7D window slices strictly to last 7 days (Jun 24..30) and velocity clamping is consistent across 30/90/all
+    $trendA7 = $analytics->getPhotoDailyTrend($userA, 'new_fast', '7');
+    $assertTrue($trendA7 !== null, '7D photo trend returned');
+    $assertSame('7', $trendA7['window'], '7D trend window is 7');
+    $assertSame(['2026-06-27', '2026-06-30'], $trendA7['dates'], '7D trend dates strictly within last 7 days');
+    $assertSame(400, $trendA7['summary']['period_views'], '7D trend period views = 400');
+
+    $trendA90 = $analytics->getPhotoDailyTrend($userA, 'new_fast', '90');
+    $trendAAll = $analytics->getPhotoDailyTrend($userA, 'new_fast', 'all');
+    $assertSame($trendA['summary']['daily_velocity'], $trendA90['summary']['daily_velocity'], 'Clamped velocity consistent between 30D and 90D when same dates');
+    $assertSame($trendA['summary']['daily_velocity'], $trendAAll['summary']['daily_velocity'], 'Clamped velocity consistent between 30D and Lifetime when same dates');
 
     // Acceptance Criterion #6: Admin (User A) requesting User B's photo MUST get null (HTTP 404)
     $assertSame(

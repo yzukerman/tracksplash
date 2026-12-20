@@ -64,13 +64,17 @@
         const metricWindowLabel = document.getElementById('metric-window-label');
 
         const windowLabels = {
+            '7': 'Last 7 Days',
             '30': 'Last 30 Days',
             '90': 'Last 90 Days',
-            'all': 'All Time'
+            'all': 'Lifetime'
         };
 
         function updateActiveButtons() {
             root.querySelectorAll('[data-trend-days]').forEach(function (btn) {
+                if (btn.disabled) {
+                    return;
+                }
                 const isActive = btn.getAttribute('data-trend-days') === currentDays;
                 btn.classList.toggle('bg-emerald-500', isActive);
                 btn.classList.toggle('text-slate-950', isActive);
@@ -418,6 +422,9 @@
 
         root.querySelectorAll('[data-trend-days]').forEach(function (btn) {
             btn.addEventListener('click', function () {
+                if (btn.disabled) {
+                    return;
+                }
                 const days = btn.getAttribute('data-trend-days') || '30';
                 const url = new URL(window.location.href);
                 url.searchParams.set('days', days);

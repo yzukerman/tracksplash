@@ -52,6 +52,7 @@ final class AnalyticsService
 
     /** @var array<string, ?int> */
     private const ALLOWED_TREND_WINDOWS = [
+        '7' => 7,
         '30' => 30,
         '90' => 90,
         'all' => null,
@@ -738,6 +739,32 @@ final class AnalyticsService
             'likes_total' => 0,
         ];
 
+        $spanStmt = $this->pdo->prepare(
+            'SELECT MIN(stat_date) AS first_stat_date, MAX(stat_date) AS last_stat_date
+             FROM photo_stats_daily
+             WHERE user_id = :user_id AND photo_id = :photo_id'
+        );
+        $spanStmt->execute([
+            'user_id' => $userId,
+            'photo_id' => $photoId,
+        ]);
+        $spanRow = $spanStmt->fetch();
+        $firstStatDate = ($spanRow !== false && $spanRow['first_stat_date'] !== null)
+            ? (string) $spanRow['first_stat_date']
+            : null;
+        $lastStatDate = ($spanRow !== false && $spanRow['last_stat_date'] !== null)
+            ? (string) $spanRow['last_stat_date']
+            : null;
+
+        $dataDays = 0;
+        if ($firstStatDate !== null && $lastStatDate !== null) {
+            $firstDt = $this->parseDateOrNull($firstStatDate);
+            $lastDt = $this->parseDateOrNull($lastStatDate);
+            if ($firstDt !== null && $lastDt !== null && $lastDt >= $firstDt) {
+                $dataDays = (int) $firstDt->diff($lastDt)->days + 1;
+            }
+        }
+
         $sql = 'SELECT stat_date, views_delta, downloads_delta, views_total, downloads_total, likes_total
                 FROM photo_stats_daily
                 WHERE user_id = :user_id AND photo_id = :photo_id';
@@ -783,17 +810,16 @@ final class AnalyticsService
         }
 
         $uploadedDate = $this->parseDateOrNull(substr((string) $photo['uploaded_at'], 0, 10)) ?? $todayDate;
-        if ($startDate !== null) {
-            $effectiveStart = $uploadedDate > $startDate ? $uploadedDate : $startDate;
-            $activeDays = $effectiveStart > $todayDate
+        if ($dates !== []) {
+            $firstInSeries = $this->parseDateOrNull($dates[0]) ?? $todayDate;
+            $lastInSeries = $this->parseDateOrNull($dates[count($dates) - 1]) ?? $todayDate;
+            $effectiveStart = $uploadedDate > $firstInSeries ? $uploadedDate : $firstInSeries;
+            if ($startDate !== null && $startDate > $effectiveStart) {
+                $effectiveStart = $startDate;
+            }
+            $activeDays = $effectiveStart > $lastInSeries
                 ? 0
-                : ((int) $effectiveStart->diff($todayDate)->days + 1);
-        } elseif ($dates !== []) {
-            $firstTracked = $this->parseDateOrNull($dates[0]) ?? $todayDate;
-            $effectiveStart = $uploadedDate > $firstTracked ? $uploadedDate : $firstTracked;
-            $activeDays = $effectiveStart > $todayDate
-                ? 0
-                : ((int) $effectiveStart->diff($todayDate)->days + 1);
+                : ((int) $effectiveStart->diff($lastInSeries)->days + 1);
         } else {
             $activeDays = 0;
         }
@@ -811,6 +837,8 @@ final class AnalyticsService
                 'unsplash_url' => (string) $photo['unsplash_url'],
                 'uploaded_at' => (string) $photo['uploaded_at'],
                 'first_seen_at' => (string) $photo['first_seen_at'],
+                'first_stat_date' => $firstStatDate,
+                'data_days' => $dataDays,
                 'age_days' => (int) $photo['age_days'],
                 'is_active' => (int) $photo['is_active'] === 1,
             ],

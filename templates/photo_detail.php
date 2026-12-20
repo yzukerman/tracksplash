@@ -7,6 +7,7 @@ declare(strict_types=1);
  *
  * @var array<string, mixed> $trend
  * @var string|null $from
+ * @var array<int, string>|null $enabledWindows
  */
 $e = static fn (?string $val): string => htmlspecialchars((string) $val, ENT_QUOTES, 'UTF-8');
 
@@ -14,16 +15,42 @@ $photo = $trend['photo'];
 $summary = $trend['summary'];
 $window = (string) $trend['window'];
 $fromCohorts = ($from ?? 'dashboard') === 'cohorts';
+$ageDays = (int) $photo['age_days'];
+$dataDays = (int) ($photo['data_days'] ?? 0);
+$availableDays = min($ageDays, $dataDays);
+
+if (!is_array($enabledWindows ?? null)) {
+    $enabledWindows = ['all'];
+    if ($availableDays >= 7) {
+        $enabledWindows[] = '7';
+    }
+    if ($availableDays >= 30) {
+        $enabledWindows[] = '30';
+    }
+    if ($availableDays >= 90) {
+        $enabledWindows[] = '90';
+    }
+}
 
 $title = $photo['description'] !== null && trim((string) $photo['description']) !== ''
     ? (string) $photo['description']
     : ucwords(str_replace('-', ' ', (string) $photo['slug']));
 
 $windowLabel = match ($window) {
+    '7' => 'Last 7 Days',
     '90' => 'Last 90 Days',
-    'all' => 'All Time',
+    'all' => 'Lifetime',
     default => 'Last 30 Days',
 };
+
+$firstStatDate = $photo['first_stat_date'] ?? null;
+
+$windowButtons = [
+    ['key' => '7', 'label' => '7D', 'min_age' => 7],
+    ['key' => '30', 'label' => '30D', 'min_age' => 30],
+    ['key' => '90', 'label' => '90D', 'min_age' => 90],
+    ['key' => 'all', 'label' => 'Lifetime', 'min_age' => 0],
+];
 
 $infoIcon = static function (string $text) use ($e): string {
     return '<span tabindex="0" role="button" aria-label="' . $e($text) . '" data-tooltip="' . $e($text) . '"'
@@ -135,15 +162,41 @@ $infoIcon = static function (string $text) use ($e): string {
                 <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <div>
                         <h2 class="text-sm font-semibold text-white">Performance Trend</h2>
-                        <p id="metric-window-label" class="text-xs text-slate-400 mt-0.5"><?= $e($windowLabel) ?></p>
+                        <p class="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span id="metric-window-label"><?= $e($windowLabel) ?></span>
+                            <?php if ($firstStatDate !== null): ?>
+                                <span class="text-slate-600">&middot;</span>
+                                <span class="text-slate-500 tabular-nums">Data available since <?= $e((string) $firstStatDate) ?></span>
+                            <?php endif; ?>
+                        </p>
                     </div>
 
                     <div class="flex flex-wrap items-center gap-2">
-                        <!-- Window Toggles -->
+                        <!-- Age-Gated Window Toggles -->
                         <div class="inline-flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-1">
-                            <button type="button" data-trend-days="30" class="px-2.5 py-1 rounded-md text-xs transition bg-emerald-500 text-slate-950 font-semibold">30D</button>
-                            <button type="button" data-trend-days="90" class="px-2.5 py-1 rounded-md text-xs transition bg-slate-800/80 text-slate-300 hover:text-white">90D</button>
-                            <button type="button" data-trend-days="all" class="px-2.5 py-1 rounded-md text-xs transition bg-slate-800/80 text-slate-300 hover:text-white">All Time</button>
+                            <?php foreach ($windowButtons as $btn): ?>
+                                <?php
+                                $isEnabled = in_array($btn['key'], $enabledWindows, true);
+                                $isActive = $window === $btn['key'];
+                                if (!$isEnabled) {
+                                    $btnClasses = 'bg-slate-900/40 text-slate-600 opacity-45 cursor-not-allowed';
+                                    $btnTitle = 'Requires at least ' . (int) $btn['min_age'] . ' days of tracked data';
+                                } elseif ($isActive) {
+                                    $btnClasses = 'bg-emerald-500 text-slate-950 font-semibold';
+                                    $btnTitle = '';
+                                } else {
+                                    $btnClasses = 'bg-slate-800/80 text-slate-300 hover:text-white';
+                                    $btnTitle = '';
+                                }
+                                ?>
+                                <button
+                                    type="button"
+                                    data-trend-days="<?= $e($btn['key']) ?>"
+                                    <?= !$isEnabled ? 'disabled aria-disabled="true"' : '' ?>
+                                    <?= $btnTitle !== '' ? 'title="' . $e($btnTitle) . '"' : '' ?>
+                                    class="px-2.5 py-1 rounded-md text-xs transition <?= $btnClasses ?>"
+                                ><?= $e($btn['label']) ?></button>
+                            <?php endforeach; ?>
                         </div>
 
                         <!-- Daily vs Cumulative Toggle -->
@@ -158,7 +211,7 @@ $infoIcon = static function (string $text) use ($e): string {
                     <div class="rounded-lg bg-slate-950/70 border border-slate-800/70 p-3">
                         <div class="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-500">
                             Period Views
-                            <?= $infoIcon('Sum of daily view deltas earned by this photo during the selected window (30D, 90D, or All Time).') ?>
+                            <?= $infoIcon('Sum of daily view deltas earned by this photo during the selected window (7D, 30D, 90D, or Lifetime).') ?>
                         </div>
                         <div id="metric-period-views" class="text-xl font-semibold text-white tabular-nums mt-1">
                             <?= number_format((int) $summary['period_views']) ?>
