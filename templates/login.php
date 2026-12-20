@@ -44,7 +44,12 @@ $e = static fn (?string $val): string => htmlspecialchars((string) $val, ENT_QUO
             </div>
 
             <div>
-                <label for="password" class="block text-sm font-medium text-slate-300 mb-1">Password</label>
+                <div class="flex items-center justify-between mb-1">
+                    <label for="password" class="block text-sm font-medium text-slate-300">Password</label>
+                    <a href="/forgot-password" class="text-xs text-emerald-400 hover:text-emerald-300 transition">
+                        Forgot password?
+                    </a>
+                </div>
                 <input
                     id="password"
                     name="password"

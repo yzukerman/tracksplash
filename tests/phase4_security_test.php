@@ -126,6 +126,7 @@ $createdUserIds = [];
 try {
     $loginPage = $httpRequest('GET', '/login', $anonCookie);
     $assertSame(200, $loginPage['status'], 'GET /login returns 200');
+    $assertTrue(str_contains($loginPage['body'], 'href="/forgot-password"'), 'Login page links to /forgot-password');
     $assertSame('nosniff', $loginPage['headers']['x-content-type-options'][0] ?? null, 'X-Content-Type-Options: nosniff');
     $assertSame('DENY', $loginPage['headers']['x-frame-options'][0] ?? null, 'X-Frame-Options: DENY');
     $assertSame('strict-origin-when-cross-origin', $loginPage['headers']['referrer-policy'][0] ?? null, 'Referrer-Policy set');
@@ -302,9 +303,24 @@ try {
     );
     $rawResetToken = $tokMatch[1];
 
-    // Redeem token once via HTTP
+    // Redeem token once via HTTP (also verify /forgot-password token/URL extraction)
     $resetCookie = tempnam(sys_get_temp_dir(), 'ts_reset_');
     try {
+        $forgotPage = $httpRequest('GET', '/forgot-password', $resetCookie);
+        $assertSame(200, $forgotPage['status'], 'GET /forgot-password returns 200');
+        $forgotCsrf = $extractCsrf($forgotPage['body']);
+
+        $forgotPost = $httpRequest('POST', '/forgot-password', $resetCookie, [
+            'csrf_token' => $forgotCsrf,
+            'token_input' => 'https://example.com/reset-password?token=' . $rawResetToken,
+        ]);
+        $assertSame(302, $forgotPost['status'], 'POST /forgot-password redirects to /reset-password');
+        $assertSame(
+            '/reset-password?token=' . $rawResetToken,
+            $forgotPost['headers']['location'][0] ?? null,
+            'POST /forgot-password extracts token from pasted URL'
+        );
+
         $resetForm = $httpRequest('GET', '/reset-password?token=' . $rawResetToken, $resetCookie);
         $assertSame(200, $resetForm['status'], 'Valid reset URL returns 200');
         $assertTrue(str_contains($resetForm['body'], $userEmail), 'Reset form displays target email');

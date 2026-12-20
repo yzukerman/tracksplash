@@ -43,6 +43,7 @@ All analytics routes and `/api/*` endpoints require an active authenticated sess
 - `GET /photo?id={photo_id}&days={7|30|90|all}&from={dashboard|cohorts}` — Photo Detail drill-down with Period vs. Lifetime metrics, age-gated `7D / 30D / 90D / Lifetime` toggles, `"Data available since"` indicator, dual-axis Chart.js trend (`Daily` / `Cumulative`), Day 1–30 launch curve, and context-aware breadcrumb/nav state (returns HTTP `404` if not owned by the signed-in user).
 - `GET /sync-log?limit={30|100}` — User-scoped cron sync audit log and rate-limit history.
 - `GET/POST /account/password` — Change own password (requires current password unless `must_change_password = 1`).
+- `GET/POST /forgot-password` — Public forgot-password guidance and reset token/URL entry (linked from `/login`).
 - `GET/POST /reset-password?token={token}` — Public one-time 24-hour reset token redemption.
 - `GET/POST /admin/users` & `POST /admin/users/{id}/reset-password` — Admin-only (`403` for standard users) account provisioning, Unsplash portfolio/key management, activation toggles, and password resets.
 - `GET /api/photo-trend?id={photo_id}&days={7|30|90|all}` — JSON time-series arrays (`dates`, `views_delta`, `downloads_delta`, `views_total`, `downloads_total`, `likes_total`) and `photo.first_stat_date` for Chart.js (`404` if unowned).
