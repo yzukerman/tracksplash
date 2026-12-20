@@ -497,20 +497,23 @@ if ($path === '/photo' && $method === 'GET') {
         exit;
     }
 
-    // Age-gated window availability:
+    // Data- and age-gated window availability (uses the smaller of photo age and tracked data span):
     //   < 7d:       Lifetime only
     //   7d..29d:    7D / Lifetime
     //   30d..89d:   7D / 30D / Lifetime
     //   >= 90d:     7D / 30D / 90D / Lifetime
     $ageDays = (int) $trend['photo']['age_days'];
+    $dataDays = (int) ($trend['photo']['data_days'] ?? 0);
+    $availableDays = min($ageDays, $dataDays);
+
     $enabledWindows = ['all'];
-    if ($ageDays >= 7) {
+    if ($availableDays >= 7) {
         $enabledWindows[] = '7';
     }
-    if ($ageDays >= 30) {
+    if ($availableDays >= 30) {
         $enabledWindows[] = '30';
     }
-    if ($ageDays >= 90) {
+    if ($availableDays >= 90) {
         $enabledWindows[] = '90';
     }
 

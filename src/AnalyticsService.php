@@ -739,19 +739,31 @@ final class AnalyticsService
             'likes_total' => 0,
         ];
 
-        $firstStatStmt = $this->pdo->prepare(
-            'SELECT MIN(stat_date) AS first_stat_date
+        $spanStmt = $this->pdo->prepare(
+            'SELECT MIN(stat_date) AS first_stat_date, MAX(stat_date) AS last_stat_date
              FROM photo_stats_daily
              WHERE user_id = :user_id AND photo_id = :photo_id'
         );
-        $firstStatStmt->execute([
+        $spanStmt->execute([
             'user_id' => $userId,
             'photo_id' => $photoId,
         ]);
-        $firstStatRow = $firstStatStmt->fetch();
-        $firstStatDate = ($firstStatRow !== false && $firstStatRow['first_stat_date'] !== null)
-            ? (string) $firstStatRow['first_stat_date']
+        $spanRow = $spanStmt->fetch();
+        $firstStatDate = ($spanRow !== false && $spanRow['first_stat_date'] !== null)
+            ? (string) $spanRow['first_stat_date']
             : null;
+        $lastStatDate = ($spanRow !== false && $spanRow['last_stat_date'] !== null)
+            ? (string) $spanRow['last_stat_date']
+            : null;
+
+        $dataDays = 0;
+        if ($firstStatDate !== null && $lastStatDate !== null) {
+            $firstDt = $this->parseDateOrNull($firstStatDate);
+            $lastDt = $this->parseDateOrNull($lastStatDate);
+            if ($firstDt !== null && $lastDt !== null && $lastDt >= $firstDt) {
+                $dataDays = (int) $firstDt->diff($lastDt)->days + 1;
+            }
+        }
 
         $sql = 'SELECT stat_date, views_delta, downloads_delta, views_total, downloads_total, likes_total
                 FROM photo_stats_daily
@@ -826,6 +838,7 @@ final class AnalyticsService
                 'uploaded_at' => (string) $photo['uploaded_at'],
                 'first_seen_at' => (string) $photo['first_seen_at'],
                 'first_stat_date' => $firstStatDate,
+                'data_days' => $dataDays,
                 'age_days' => (int) $photo['age_days'],
                 'is_active' => (int) $photo['is_active'] === 1,
             ],

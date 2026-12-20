@@ -16,16 +16,18 @@ $summary = $trend['summary'];
 $window = (string) $trend['window'];
 $fromCohorts = ($from ?? 'dashboard') === 'cohorts';
 $ageDays = (int) $photo['age_days'];
+$dataDays = (int) ($photo['data_days'] ?? 0);
+$availableDays = min($ageDays, $dataDays);
 
 if (!is_array($enabledWindows ?? null)) {
     $enabledWindows = ['all'];
-    if ($ageDays >= 7) {
+    if ($availableDays >= 7) {
         $enabledWindows[] = '7';
     }
-    if ($ageDays >= 30) {
+    if ($availableDays >= 30) {
         $enabledWindows[] = '30';
     }
-    if ($ageDays >= 90) {
+    if ($availableDays >= 90) {
         $enabledWindows[] = '90';
     }
 }
@@ -178,7 +180,7 @@ $infoIcon = static function (string $text) use ($e): string {
                                 $isActive = $window === $btn['key'];
                                 if (!$isEnabled) {
                                     $btnClasses = 'bg-slate-900/40 text-slate-600 opacity-45 cursor-not-allowed';
-                                    $btnTitle = 'Available once photo is at least ' . (int) $btn['min_age'] . ' days old';
+                                    $btnTitle = 'Requires at least ' . (int) $btn['min_age'] . ' days of tracked data';
                                 } elseif ($isActive) {
                                     $btnClasses = 'bg-emerald-500 text-slate-950 font-semibold';
                                     $btnTitle = '';

@@ -402,6 +402,7 @@ try {
     $assertSame(700, $trendA['summary']['lifetime_views'], 'Trend lifetime views');
     $assertSame(700, $trendA['summary']['period_views'], 'Trend 30d period views');
     $assertSame('2026-06-20', $trendA['photo']['first_stat_date'], 'Trend exposes first_stat_date');
+    $assertSame(11, $trendA['photo']['data_days'], 'Trend exposes tracked data_days (Jun 20..30 = 11)');
 
     // Verify 7D window slices strictly to last 7 days (Jun 24..30) and velocity clamping is consistent across 30/90/all
     $trendA7 = $analytics->getPhotoDailyTrend($userA, 'new_fast', '7');
