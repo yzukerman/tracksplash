@@ -11,6 +11,9 @@ use PDO;
  */
 final class AuthService
 {
+    // Dummy bcrypt hash used to equalize login verification timing for unknown emails.
+    private const DUMMY_PASSWORD_HASH = '$2y$10$usesomesillystringfore7hnbRJHxXVLeakoG8K30oukPsA.ztMG';
+
     private PDO $pdo;
     private string $appEnv;
 
@@ -18,6 +21,26 @@ final class AuthService
     {
         $this->pdo = $pdo;
         $this->appEnv = $appEnv;
+    }
+
+    /**
+     * Returns session cookie configuration derived from app_env.
+     *
+     * @return array<string, mixed>
+     */
+    public function getSessionOptions(): array
+    {
+        $isProduction = ($this->appEnv === 'production');
+
+        return [
+            'cookie_httponly' => true,
+            'cookie_secure' => $isProduction,
+            'cookie_samesite' => 'Lax',
+            'cookie_path' => '/',
+            'cookie_lifetime' => 0,
+            'use_strict_mode' => true,
+            'use_only_cookies' => true,
+        ];
     }
 
     /**
@@ -29,14 +52,7 @@ final class AuthService
             return;
         }
 
-        $isProduction = ($this->appEnv === 'production');
-
-        session_start([
-            'cookie_httponly' => true,
-            'cookie_secure' => $isProduction,
-            'cookie_samesite' => 'Lax',
-            'use_strict_mode' => true,
-        ]);
+        session_start($this->getSessionOptions());
     }
 
     /**
@@ -65,6 +81,7 @@ final class AuthService
         $user = $stmt->fetch();
 
         if ($user === false || (int) $user['is_active'] !== 1) {
+            password_verify($password, self::DUMMY_PASSWORD_HASH);
             return false;
         }
 
@@ -78,10 +95,7 @@ final class AuthService
         $_SESSION['user_role'] = (string) $user['role'];
         $_SESSION['user_email'] = (string) $user['email'];
         $_SESSION['must_change_password'] = (int) $user['must_change_password'];
-
-        if (empty($_SESSION['csrf_token'])) {
-            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-        }
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 
         $updateStmt = $this->pdo->prepare('UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = :id');
         $updateStmt->execute(['id' => (int) $user['id']]);

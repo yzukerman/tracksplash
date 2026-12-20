@@ -15,11 +15,16 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
   - Strictly `user_id`-scoped `src/AnalyticsService.php` with `normalizeDateRange()`, `getPortfolioSummary()`, `getPeriodLeaderboard()`, `getNewPhotoCohorts()`, `getCohortLaunchCurve()`, `getPhotoDailyTrend()`, `getSyncHealth()`, and `getSyncLogs()`
   - Authenticated, tenant-isolated JSON API endpoints in `public/index.php` (`GET /api/photo-trend`, `GET /api/cohort-curve`)
   - Transactional MariaDB integration test suite (`tests/analytics_service_test.php`) verifying period isolation, velocity, cohort medians/badges, sync health, and multi-tenant isolation
-- **Phase 3 — Dashboard, Cohorts, Photo Detail & Admin UI (Complete):**
+- **Phase 3 — Dashboard, Cohorts, Photo Detail & Admin UI (Complete & Deployed):**
   - Admin user provisioning, account edits, encrypted per-user Unsplash Access Key rotation/clearing, self-demotion/deactivation guards, and password reset links/temp passwords (`src/AdminUserService.php`, `templates/admin_users.php`)
   - Enforced `must_change_password`, self-service password change (`/account/password`), and one-time 24h SHA-256 reset token redemption (`/reset-password`) in `src/AuthService.php`
   - Photography-first Tailwind + Alpine.js + Chart.js UI (`templates/layout.php`, `templates/dashboard.php`, `templates/cohorts.php`, `templates/photo_detail.php`, `templates/sync_log.php`, `public/assets/app.js`) with Portfolio KPI strip, New vs. Backlist split bar, sortable Period Delta Leaderboard, New Releases Spotlight cards with bar-color legend, dual-axis daily/cumulative trend charts, clickable Sync Health badge, and hoverable `(i)` metric explanation tooltips
   - Non-destructive transactional Admin/Auth integration test suite (`tests/phase3_test.php`)
+- **Phase 4 — Deployment & Hardening (Complete):**
+  - Security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store, private`, production `Strict-Transport-Security`, removed `X-Powered-By`) and production HTTPS redirect + safe exception handling (`public/index.php`, `public/.htaccess`)
+  - Hardened session options (`use_only_cookies`, `use_strict_mode`, `HttpOnly`, `SameSite=Lax`, `app_env`-aware `Secure`), constant-time login failure verification, and CSRF token rotation on login (`src/AuthService.php`)
+  - Non-blocking `flock()` overlap lock and per-user error isolation in `cron/sync.php`
+  - End-to-end HTTP security & acceptance verification suite (`tests/phase4_security_test.php`) covering all 7 specification acceptance criteria
 
 ## Architecture
 
@@ -83,10 +88,11 @@ All analytics routes and `/api/*` endpoints require an active authenticated sess
    docker compose exec web sh -c 'find src cron public templates tests -name "*.php" -print0 | xargs -0 -n1 php -l'
    ```
 
-6. **Run integration test suites (transactional, non-destructive):**
+6. **Run integration & HTTP security test suites (non-destructive):**
    ```bash
    docker compose exec web php tests/analytics_service_test.php
    docker compose exec web php tests/phase3_test.php
+   docker compose exec web php tests/phase4_security_test.php
    ```
 
 ## Production Setup (IONOS Shared Hosting)

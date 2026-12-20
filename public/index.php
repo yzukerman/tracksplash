@@ -22,20 +22,84 @@ if (!is_file($configPath)) {
 /** @var array<string, mixed> $config */
 $config = require $configPath;
 
-$db = new Database($config['db']);
-$pdo = $db->getPdo();
-$auth = new AuthService($pdo, (string) ($config['app_env'] ?? 'local'));
-$analytics = new AnalyticsService($pdo);
-$adminUsers = new AdminUserService(
-    $pdo,
-    isset($config['app_key']) ? (string) $config['app_key'] : null,
-    (string) ($config['app_url'] ?? '')
-);
-$auth->startSession();
+$appEnv = (string) ($config['app_env'] ?? 'local');
+$isProduction = ($appEnv === 'production');
+$appUrl = rtrim((string) ($config['app_url'] ?? ''), '/');
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $path = rtrim($path, '/') ?: '/';
+
+// Production error hygiene: never disclose stack traces or DB internals to clients.
+if ($isProduction) {
+    ini_set('display_errors', '0');
+    ini_set('log_errors', '1');
+}
+
+set_exception_handler(static function (Throwable $e) use ($isProduction, $path): void {
+    error_log(sprintf('[Tracksplash] Unhandled %s: %s in %s:%d', $e::class, $e->getMessage(), $e->getFile(), $e->getLine()));
+    if (!headers_sent()) {
+        http_response_code(500);
+        if (str_starts_with($path, '/api/')) {
+            header('Content-Type: application/json; charset=utf-8');
+            header('Cache-Control: no-store');
+            echo json_encode(['error' => $isProduction ? 'Internal server error' : $e->getMessage()]);
+            exit;
+        }
+        header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: no-store');
+    }
+    echo $isProduction
+        ? '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Error — Tracksplash</title></head><body style="font-family:sans-serif;background:#020617;color:#e2e8f0;padding:3rem;text-align:center"><h1>Something went wrong</h1><p>Please try again in a moment.</p></body></html>'
+        : htmlspecialchars($e->getMessage(), ENT_QUOTES, 'UTF-8');
+    exit;
+});
+
+// Emit baseline security headers on every dynamic response.
+header_remove('X-Powered-By');
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
+header('Referrer-Policy: strict-origin-when-cross-origin');
+header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+header(
+    "Content-Security-Policy: default-src 'self'; "
+    . "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; "
+    . "style-src 'self' 'unsafe-inline'; "
+    . "img-src 'self' https://images.unsplash.com https://plus.unsplash.com data:; "
+    . "connect-src 'self'; "
+    . "font-src 'self' data:; "
+    . "frame-ancestors 'none'; "
+    . "base-uri 'self'; "
+    . "form-action 'self'"
+);
+header('Cache-Control: no-store, private');
+
+if ($isProduction) {
+    $httpsHeader = strtolower((string) ($_SERVER['HTTPS'] ?? ''));
+    $forwardedProto = strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''));
+    $isHttps = ($httpsHeader !== '' && $httpsHeader !== 'off')
+        || $forwardedProto === 'https'
+        || ((int) ($_SERVER['SERVER_PORT'] ?? 0) === 443);
+
+    if (!$isHttps && str_starts_with($appUrl, 'https://')) {
+        $requestUri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
+        header('Location: ' . $appUrl . $requestUri, true, 301);
+        exit;
+    }
+
+    header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+}
+
+$db = new Database($config['db']);
+$pdo = $db->getPdo();
+$auth = new AuthService($pdo, $appEnv);
+$analytics = new AnalyticsService($pdo);
+$adminUsers = new AdminUserService(
+    $pdo,
+    isset($config['app_key']) ? (string) $config['app_key'] : null,
+    $appUrl
+);
+$auth->startSession();
 
 $render = static function (
     string $title,
