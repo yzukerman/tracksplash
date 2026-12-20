@@ -6,12 +6,14 @@ declare(strict_types=1);
  * Photo Detail Drill-Down with Dual-Axis Trend Chart and Day 1..30 Launch Curve.
  *
  * @var array<string, mixed> $trend
+ * @var string|null $from
  */
 $e = static fn (?string $val): string => htmlspecialchars((string) $val, ENT_QUOTES, 'UTF-8');
 
 $photo = $trend['photo'];
 $summary = $trend['summary'];
 $window = (string) $trend['window'];
+$fromCohorts = ($from ?? 'dashboard') === 'cohorts';
 
 $title = $photo['description'] !== null && trim((string) $photo['description']) !== ''
     ? (string) $photo['description']
@@ -37,9 +39,11 @@ $infoIcon = static function (string $text) use ($e): string {
     <!-- Breadcrumb -->
     <div class="flex items-center justify-between gap-4 text-xs text-slate-400">
         <div class="flex items-center gap-2">
-            <a href="/" class="hover:text-white transition">&larr; Dashboard</a>
-            <span>/</span>
-            <a href="/cohorts" class="hover:text-white transition">New Releases</a>
+            <?php if ($fromCohorts): ?>
+                <a href="/cohorts" class="hover:text-white transition">&larr; New Releases</a>
+            <?php else: ?>
+                <a href="/" class="hover:text-white transition">&larr; Dashboard</a>
+            <?php endif; ?>
             <span>/</span>
             <span class="text-slate-200 truncate max-w-xs"><?= $e((string) $photo['photo_id']) ?></span>
         </div>

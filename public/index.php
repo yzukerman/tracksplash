@@ -479,6 +479,8 @@ if ($path === '/photo' && $method === 'GET') {
 
     $photoId = trim((string) ($_GET['id'] ?? ''));
     $days = (string) ($_GET['days'] ?? '30');
+    $from = (($_GET['from'] ?? '') === 'cohorts') ? 'cohorts' : 'dashboard';
+    $activeNavPath = $from === 'cohorts' ? '/cohorts' : '/';
 
     $trend = $photoId !== '' ? $analytics->getPhotoDailyTrend($userId, $photoId, $days) : null;
     if ($trend === null) {
@@ -490,7 +492,7 @@ if ($path === '/photo' && $method === 'GET') {
             . '<p class="text-sm text-slate-400 mt-2">This photo does not exist in your tracked portfolio.</p>'
             . '<a href="/" class="inline-block mt-5 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white">Back to Dashboard</a>'
             . '</div>';
-        $render('Not Found — Tracksplash', $content, $currentUser, $csrfToken, '/photo', $syncHealth);
+        $render('Not Found — Tracksplash', $content, $currentUser, $csrfToken, $activeNavPath, $syncHealth);
         exit;
     }
 
@@ -501,7 +503,7 @@ if ($path === '/photo' && $method === 'GET') {
     require __DIR__ . '/../templates/photo_detail.php';
     $content = (string) ob_get_clean();
 
-    $render('Photo Detail — Tracksplash', $content, $currentUser, $csrfToken, '/photo', $syncHealth);
+    $render('Photo Detail — Tracksplash', $content, $currentUser, $csrfToken, $activeNavPath, $syncHealth);
     exit;
 }
 

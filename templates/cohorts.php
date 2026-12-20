@@ -153,7 +153,7 @@ $infoIcon = static function (string $text) use ($e): string {
         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
             <?php foreach ($photos as $photo): ?>
                 <?php
-                $photoUrl = '/photo?id=' . urlencode((string) $photo['photo_id']);
+                $photoUrl = '/photo?id=' . urlencode((string) $photo['photo_id']) . '&from=cohorts';
                 $title = $photo['description'] !== null && trim((string) $photo['description']) !== ''
                     ? (string) $photo['description']
                     : ucwords(str_replace('-', ' ', (string) $photo['slug']));
