@@ -4,6 +4,13 @@ RewriteBase /
 # Block direct access to hidden files (e.g., .htaccess, .git)
 RewriteRule "(^|/)\." - [F]
 
+# Baseline security headers for static assets when mod_headers is available
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>
+
 # Route all non-file, non-directory requests to the front controller
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d

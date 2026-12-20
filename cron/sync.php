@@ -34,6 +34,14 @@ $options = getopt('', ['user-id:', 'force']);
 $force = isset($options['force']);
 $targetUserId = isset($options['user-id']) ? (int) $options['user-id'] : null;
 
+// Prevent overlapping cron invocations from racing on the same snapshots.
+$lockPath = sys_get_temp_dir() . '/tracksplash_sync_' . md5(__DIR__) . '.lock';
+$lockHandle = fopen($lockPath, 'c+');
+if ($lockHandle === false || !flock($lockHandle, LOCK_EX | LOCK_NB)) {
+    fwrite(STDOUT, '[' . gmdate('Y-m-d H:i:s') . " UTC] Another sync process is already running; skipping.\n");
+    exit(0);
+}
+
 try {
     $db = new Database($config['db']);
     $pdo = $db->getPdo();
@@ -68,50 +76,66 @@ try {
         $username = (string) $user['unsplash_username'];
         $encryptedKey = $user['unsplash_access_key_enc'] ?? null;
 
-        $usedGlobalFallback = false;
-        if (is_string($encryptedKey) && $encryptedKey !== '') {
-            $userAccessKey = Crypto::decrypt($encryptedKey, $appKey);
-        } elseif ($hasGlobalKey) {
-            $userAccessKey = $globalAccessKey;
-            $usedGlobalFallback = true;
-        } else {
+        try {
+            $usedGlobalFallback = false;
+            if (is_string($encryptedKey) && $encryptedKey !== '') {
+                $userAccessKey = Crypto::decrypt($encryptedKey, $appKey);
+            } elseif ($hasGlobalKey) {
+                $userAccessKey = $globalAccessKey;
+                $usedGlobalFallback = true;
+            } else {
+                fwrite(
+                    STDOUT,
+                    sprintf(
+                        "[%s UTC] user_id=%d (@%s) skipped: no Unsplash Access Key configured.\n",
+                        gmdate('Y-m-d H:i:s'),
+                        $userId,
+                        $username
+                    )
+                );
+                continue;
+            }
+
+            $client = new UnsplashClient($userAccessKey);
+            $syncService = new SyncService($pdo, $client);
+            $result = $syncService->syncUser($userId, $username);
+
             fwrite(
                 STDOUT,
                 sprintf(
-                    "[%s UTC] user_id=%d (@%s) skipped: no Unsplash Access Key configured.\n",
+                    "[%s UTC] user_id=%d (@%s) status=%s photos=%d calls=%d remaining=%s%s\n",
                     gmdate('Y-m-d H:i:s'),
                     $userId,
-                    $username
+                    $username,
+                    $result['status'],
+                    $result['photos_synced'],
+                    $result['api_calls_made'],
+                    $result['rate_limit_remaining'] !== null ? (string) $result['rate_limit_remaining'] : 'unknown',
+                    $result['error_message'] !== null ? ' error="' . $result['error_message'] . '"' : ''
                 )
             );
-            continue;
-        }
 
-        $client = new UnsplashClient($userAccessKey);
-        $syncService = new SyncService($pdo, $client);
-        $result = $syncService->syncUser($userId, $username);
-
-        fwrite(
-            STDOUT,
-            sprintf(
-                "[%s UTC] user_id=%d (@%s) status=%s photos=%d calls=%d remaining=%s%s\n",
-                gmdate('Y-m-d H:i:s'),
-                $userId,
-                $username,
-                $result['status'],
-                $result['photos_synced'],
-                $result['api_calls_made'],
-                $result['rate_limit_remaining'] !== null ? (string) $result['rate_limit_remaining'] : 'unknown',
-                $result['error_message'] !== null ? ' error="' . $result['error_message'] . '"' : ''
-            )
-        );
-
-        if ($usedGlobalFallback && $result['rate_limit_remaining'] !== null && $result['rate_limit_remaining'] < 5) {
-            fwrite(STDOUT, '[' . gmdate('Y-m-d H:i:s') . " UTC] Shared rate limit low (<5). Stopping batch early.\n");
-            break;
+            if ($usedGlobalFallback && $result['rate_limit_remaining'] !== null && $result['rate_limit_remaining'] < 5) {
+                fwrite(STDOUT, '[' . gmdate('Y-m-d H:i:s') . " UTC] Shared rate limit low (<5). Stopping batch early.\n");
+                break;
+            }
+        } catch (Throwable $userError) {
+            fwrite(
+                STDERR,
+                sprintf(
+                    "[%s UTC] user_id=%d (@%s) failed: %s\n",
+                    gmdate('Y-m-d H:i:s'),
+                    $userId,
+                    $username,
+                    $userError->getMessage()
+                )
+            );
         }
     }
 } catch (Throwable $e) {
     fwrite(STDERR, '[' . gmdate('Y-m-d H:i:s') . ' UTC] Fatal sync error: ' . $e->getMessage() . "\n");
     exit(1);
+} finally {
+    flock($lockHandle, LOCK_UN);
+    fclose($lockHandle);
 }

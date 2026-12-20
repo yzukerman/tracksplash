@@ -11,15 +11,20 @@ A lightweight, multi-tenant Unsplash Photo Performance Tracker built with vanill
   - AES-256-GCM encryption for per-user Unsplash Access Keys (`src/Crypto.php`)
   - Batched Unsplash API ingestion (`stats=true`, `per_page=30`, `X-Ratelimit-Remaining` tracking) with idempotent daily snapshots and Day-0 backfill protection (`src/UnsplashClient.php`, `src/SyncService.php`, `cron/sync.php`)
   - Automated SFTP deployment via GitHub Actions (`.github/workflows/deploy.yml`) verified live on IONOS with hourly cron active
-- **Phase 2 — Analytics Service (Complete):**
+- **Phase 2 — Analytics Service (Complete & Deployed):**
   - Strictly `user_id`-scoped `src/AnalyticsService.php` with `normalizeDateRange()`, `getPortfolioSummary()`, `getPeriodLeaderboard()`, `getNewPhotoCohorts()`, `getCohortLaunchCurve()`, `getPhotoDailyTrend()`, `getSyncHealth()`, and `getSyncLogs()`
   - Authenticated, tenant-isolated JSON API endpoints in `public/index.php` (`GET /api/photo-trend`, `GET /api/cohort-curve`)
   - Transactional MariaDB integration test suite (`tests/analytics_service_test.php`) verifying period isolation, velocity, cohort medians/badges, sync health, and multi-tenant isolation
-- **Phase 3 — Dashboard, Cohorts, Photo Detail & Admin UI (Complete):**
+- **Phase 3 — Dashboard, Cohorts, Photo Detail & Admin UI (Complete & Deployed):**
   - Admin user provisioning, account edits, encrypted per-user Unsplash Access Key rotation/clearing, self-demotion/deactivation guards, and password reset links/temp passwords (`src/AdminUserService.php`, `templates/admin_users.php`)
   - Enforced `must_change_password`, self-service password change (`/account/password`), and one-time 24h SHA-256 reset token redemption (`/reset-password`) in `src/AuthService.php`
   - Photography-first Tailwind + Alpine.js + Chart.js UI (`templates/layout.php`, `templates/dashboard.php`, `templates/cohorts.php`, `templates/photo_detail.php`, `templates/sync_log.php`, `public/assets/app.js`) with Portfolio KPI strip, New vs. Backlist split bar, sortable Period Delta Leaderboard, New Releases Spotlight cards with bar-color legend, dual-axis daily/cumulative trend charts, clickable Sync Health badge, and hoverable `(i)` metric explanation tooltips
   - Non-destructive transactional Admin/Auth integration test suite (`tests/phase3_test.php`)
+- **Phase 4 — Deployment & Hardening (Complete):**
+  - Security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store, private`, production `Strict-Transport-Security`, removed `X-Powered-By`) and production HTTPS redirect + safe exception handling (`public/index.php`, `public/.htaccess`)
+  - Hardened session options (`use_only_cookies`, `use_strict_mode`, `HttpOnly`, `SameSite=Lax`, `app_env`-aware `Secure`), constant-time login failure verification, and CSRF token rotation on login (`src/AuthService.php`)
+  - Non-blocking `flock()` overlap lock and per-user error isolation in `cron/sync.php`
+  - End-to-end HTTP security & acceptance verification suite (`tests/phase4_security_test.php`) covering all 7 specification acceptance criteria
 
 ## Architecture
 
@@ -35,7 +40,7 @@ All analytics routes and `/api/*` endpoints require an active authenticated sess
 
 - `GET /` — Dashboard (Portfolio KPI Strip, New vs. Backlist split bar, date range & age filters, search, sortable Period Delta Leaderboard).
 - `GET /cohorts` — New Releases Spotlight (30/60/90d recency window, Day 7/14/30 milestones, portfolio medians, and status cards).
-- `GET /photo?id={photo_id}&days={30|90|all}` — Photo Detail drill-down with Period vs. Lifetime metrics, dual-axis Chart.js trend (`Daily` / `Cumulative`), and Day 1–30 launch curve (returns HTTP `404` if not owned by the signed-in user).
+- `GET /photo?id={photo_id}&days={30|90|all}&from={dashboard|cohorts}` — Photo Detail drill-down with Period vs. Lifetime metrics, dual-axis Chart.js trend (`Daily` / `Cumulative`), Day 1–30 launch curve, and context-aware breadcrumb/nav state (returns HTTP `404` if not owned by the signed-in user).
 - `GET /sync-log?limit={30|100}` — User-scoped cron sync audit log and rate-limit history.
 - `GET/POST /account/password` — Change own password (requires current password unless `must_change_password = 1`).
 - `GET/POST /reset-password?token={token}` — Public one-time 24-hour reset token redemption.
@@ -83,10 +88,11 @@ All analytics routes and `/api/*` endpoints require an active authenticated sess
    docker compose exec web sh -c 'find src cron public templates tests -name "*.php" -print0 | xargs -0 -n1 php -l'
    ```
 
-6. **Run integration test suites (transactional, non-destructive):**
+6. **Run integration & HTTP security test suites (non-destructive):**
    ```bash
    docker compose exec web php tests/analytics_service_test.php
    docker compose exec web php tests/phase3_test.php
+   docker compose exec web php tests/phase4_security_test.php
    ```
 
 ## Production Setup (IONOS Shared Hosting)
