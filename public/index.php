@@ -478,11 +478,12 @@ if ($path === '/photo' && $method === 'GET') {
     $userId = (int) $currentUser['id'];
 
     $photoId = trim((string) ($_GET['id'] ?? ''));
-    $days = (string) ($_GET['days'] ?? '30');
+    $requestedDays = isset($_GET['days']) ? strtolower(trim((string) $_GET['days'])) : '';
     $from = (($_GET['from'] ?? '') === 'cohorts') ? 'cohorts' : 'dashboard';
     $activeNavPath = $from === 'cohorts' ? '/cohorts' : '/';
 
-    $trend = $photoId !== '' ? $analytics->getPhotoDailyTrend($userId, $photoId, $days) : null;
+    $initialLookupDays = in_array($requestedDays, ['7', '30', '90', 'all'], true) ? $requestedDays : '30';
+    $trend = $photoId !== '' ? $analytics->getPhotoDailyTrend($userId, $photoId, $initialLookupDays) : null;
     if ($trend === null) {
         http_response_code(404);
         $syncHealth = $analytics->getSyncHealth($userId);
@@ -494,6 +495,31 @@ if ($path === '/photo' && $method === 'GET') {
             . '</div>';
         $render('Not Found — Tracksplash', $content, $currentUser, $csrfToken, $activeNavPath, $syncHealth);
         exit;
+    }
+
+    // Age-gated window availability:
+    //   < 7d:       Lifetime only
+    //   7d..29d:    7D / Lifetime
+    //   30d..89d:   7D / 30D / Lifetime
+    //   >= 90d:     7D / 30D / 90D / Lifetime
+    $ageDays = (int) $trend['photo']['age_days'];
+    $enabledWindows = ['all'];
+    if ($ageDays >= 7) {
+        $enabledWindows[] = '7';
+    }
+    if ($ageDays >= 30) {
+        $enabledWindows[] = '30';
+    }
+    if ($ageDays >= 90) {
+        $enabledWindows[] = '90';
+    }
+
+    $resolvedDays = in_array($requestedDays, $enabledWindows, true)
+        ? $requestedDays
+        : (in_array('30', $enabledWindows, true) ? '30' : 'all');
+
+    if ($resolvedDays !== $trend['window']) {
+        $trend = $analytics->getPhotoDailyTrend($userId, $photoId, $resolvedDays) ?? $trend;
     }
 
     $syncHealth = $analytics->getSyncHealth($userId);
