@@ -25,4 +25,21 @@ return [
     'unsplash' => [
         'access_key' => 'YOUR_UNSPLASH_ACCESS_KEY',
     ],
+
+    // Transactional email (password resets)
+    // - 'log': writes emails to logs/mail.log (recommended for local Docker dev)
+    // - 'smtp': authenticated SMTP (recommended for IONOS: smtp.ionos.com, port 465, ssl)
+    // - 'mail': PHP mail() using from_address (must be a domain in your IONOS contract)
+    'mail' => [
+        'driver' => 'log',
+        'from_address' => 'noreply@tracksplash.platformr.com',
+        'from_name' => 'Tracksplash',
+        'smtp' => [
+            'host' => 'smtp.ionos.com',
+            'port' => 465,
+            'encryption' => 'ssl',
+            'username' => '',
+            'password' => '',
+        ],
+    ],
 ];
