@@ -36,12 +36,13 @@ final class SyncService
      *   error_message: ?string
      * }
      */
-    public function syncUser(int $userId, string $username): array
+    public function syncUser(int $userId, string $username, ?DateTimeImmutable $nowOverride = null): array
     {
         $utc = new DateTimeZone('UTC');
-        $now = new DateTimeImmutable('now', $utc);
+        $now = ($nowOverride ?? new DateTimeImmutable('now', $utc))->setTimezone($utc);
         $statDate = $now->format('Y-m-d');
         $ranAt = $now->format('Y-m-d H:i:s');
+        $firstTrackedDate = $this->getUserFirstTrackedDate($userId);
 
         $photosSynced = 0;
         $apiCallsMade = 0;
@@ -73,7 +74,7 @@ final class SyncService
                 $this->pdo->beginTransaction();
                 try {
                     foreach ($photos as $photo) {
-                        $this->upsertPhotoAndDailyStat($userId, $photo, $statDate, $ranAt);
+                        $this->upsertPhotoAndDailyStat($userId, $photo, $statDate, $now, $firstTrackedDate);
                         $photosSynced++;
                     }
                     $this->pdo->commit();
@@ -125,8 +126,14 @@ final class SyncService
      *
      * @param array<string, mixed> $photo
      */
-    private function upsertPhotoAndDailyStat(int $userId, array $photo, string $statDate, string $nowUtc): void
-    {
+    private function upsertPhotoAndDailyStat(
+        int $userId,
+        array $photo,
+        string $statDate,
+        DateTimeImmutable $nowUtc,
+        ?string $firstTrackedDate
+    ): void {
+        $nowUtcStr = $nowUtc->format('Y-m-d H:i:s');
         $photoId = (string) ($photo['id'] ?? '');
         if ($photoId === '') {
             return;
@@ -142,7 +149,7 @@ final class SyncService
         $links = is_array($photo['links'] ?? null) ? $photo['links'] : [];
         $unsplashUrl = (string) ($links['html'] ?? '');
 
-        $uploadedAtUtc = $this->parseUtcDatetime((string) ($photo['created_at'] ?? $nowUtc));
+        $uploadedAtUtc = $this->parseUtcDatetime((string) ($photo['created_at'] ?? $nowUtcStr));
 
         $upsertPhoto = $this->pdo->prepare(
             'INSERT INTO photos (user_id, photo_id, slug, description, thumb_url, unsplash_url, uploaded_at, first_seen_at, is_active)
@@ -162,7 +169,7 @@ final class SyncService
             'thumb_url' => mb_substr($thumbUrl, 0, 512),
             'unsplash_url' => mb_substr($unsplashUrl, 0, 512),
             'uploaded_at' => $uploadedAtUtc,
-            'first_seen_at' => $nowUtc,
+            'first_seen_at' => $nowUtcStr,
         ]);
 
         $stats = is_array($photo['statistics'] ?? null) ? $photo['statistics'] : [];
@@ -188,8 +195,9 @@ final class SyncService
             $viewsDelta = max(0, $viewsTotal - (int) $prev['views_total']);
             $downloadsDelta = max(0, $downloadsTotal - (int) $prev['downloads_total']);
         } else {
-            // Day-0 backfill rule: only count lifetime totals as Day-0 delta if uploaded within 24h of stat_date.
-            $isNewUpload = $this->isWithin24HoursOfStatDate($uploadedAtUtc, $statDate);
+            // Day-0 backfill rule: count lifetime totals as Day-0 delta for new uploads,
+            // while zeroing out pre-existing historical photos on initial portfolio backfill.
+            $isNewUpload = $this->isNewUploadForDayZero($uploadedAtUtc, $nowUtc, $firstTrackedDate);
             $viewsDelta = $isNewUpload ? $viewsTotal : 0;
             $downloadsDelta = $isNewUpload ? $downloadsTotal : 0;
         }
@@ -228,14 +236,41 @@ final class SyncService
         }
     }
 
-    private function isWithin24HoursOfStatDate(string $uploadedAtUtc, string $statDate): bool
+    private function getUserFirstTrackedDate(int $userId): ?string
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT MIN(stat_date) AS first_stat_date
+             FROM photo_stats_daily
+             WHERE user_id = :user_id'
+        );
+        $stmt->execute(['user_id' => $userId]);
+        $row = $stmt->fetch();
+
+        if ($row === false || $row['first_stat_date'] === null) {
+            return null;
+        }
+
+        return (string) $row['first_stat_date'];
+    }
+
+    private function isNewUploadForDayZero(string $uploadedAtUtc, DateTimeImmutable $nowUtc, ?string $firstTrackedDate): bool
     {
         $utc = new DateTimeZone('UTC');
         $uploaded = new DateTimeImmutable($uploadedAtUtc, $utc);
-        $statEnd = new DateTimeImmutable($statDate . ' 23:59:59', $utc);
-        $diffSeconds = $statEnd->getTimestamp() - $uploaded->getTimestamp();
+        $diffSeconds = $nowUtc->getTimestamp() - $uploaded->getTimestamp();
 
-        return $diffSeconds >= 0 && $diffSeconds <= 86400;
+        // Uploaded within the last 24 hours of the sync timestamp (handles UTC midnight crossings).
+        if ($diffSeconds >= -3600 && $diffSeconds <= 86400) {
+            return true;
+        }
+
+        // For already-tracked portfolios, any photo uploaded on or after the first tracked date
+        // is a post-onboarding upload rather than pre-existing historical backfill.
+        if ($firstTrackedDate !== null && $uploaded->format('Y-m-d') >= $firstTrackedDate) {
+            return true;
+        }
+
+        return false;
     }
 
     private function writeSyncLog(
