@@ -314,6 +314,17 @@ try {
     $indexSrc = (string) file_get_contents(__DIR__ . '/../public/index.php');
     $assertTrue(str_contains($indexSrc, "\$path === '/sync-log/run' && \$method === 'POST'"), 'POST /sync-log/run route exists');
 
+    // Regression F: Dashboard hides Collections column when all values are null, shows it when populated
+    $assertTrue(str_contains($dashHtml, 'sort=collections_total'), 'Dashboard shows Collections column when collections_total is present');
+    $leaderboard = array_map(static function (array $row): array {
+        $row['collections_total'] = null;
+        return $row;
+    }, $lbTopic);
+    ob_start();
+    require __DIR__ . '/../templates/dashboard.php';
+    $dashNoCollHtml = (string) ob_get_clean();
+    $assertTrue(!str_contains($dashNoCollHtml, 'sort=collections_total'), 'Dashboard hides Collections column when all rows have null collections_total');
+
     $pdo->rollBack();
     echo "PASS: All {$assertions} UI & filtering regression assertions passed!\n";
 } catch (Throwable $e) {
