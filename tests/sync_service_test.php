@@ -236,8 +236,69 @@ try {
     $assertSame([4, 7, null, 6], $trendDay4['collections_total'], 'Trend collections_total series preserves null on unrotated day');
     $assertSame([0, 3, 0, -1], $trendDay4['collections_delta'], 'Trend collections_delta series matches [0, 3, 0, -1]');
 
+    // 5. Photo Tags, Topics & Featured Topics coverage
+    $upsertTagsMethod = new ReflectionMethod(SyncService::class, 'upsertPhotoTagsAndTopics');
+    $upsertTagsMethod->setAccessible(true);
+    $saveFeaturedMethod = new ReflectionMethod(SyncService::class, 'saveFeaturedTopics');
+    $saveFeaturedMethod->setAccessible(true);
+
+    $upsertTagsMethod->invoke($syncService, $userId, 'weekend-photo', [
+        'tags' => [
+            ['title' => 'Mountain'],
+            ['title' => 'Sunrise'],
+            ['title' => 'mountain'], // duplicate case-insensitive
+        ],
+        'topics' => [
+            ['slug' => 'nature', 'title' => 'Nature'],
+        ],
+        'topic_submissions' => [
+            'wallpapers' => ['status' => 'approved'],
+            'architecture' => ['status' => 'rejected'],
+        ],
+    ]);
+
+    $upsertTagsMethod->invoke($syncService, $userId, 'midnight-crossing', [
+        'tags' => [
+            ['title' => 'Mountain'],
+        ],
+        'topics' => [
+            ['slug' => 'nature', 'title' => 'Nature'],
+        ],
+    ]);
+
+    $trendWithTags = $analyticsDay4->getPhotoDailyTrend($userId, 'weekend-photo', 'all');
+    $assertSame(2, count($trendWithTags['photo']['topics']), 'Photo detail returns 2 approved topics (nature, wallpapers)');
+    $assertSame(2, count($trendWithTags['photo']['tags']), 'Photo detail returns 2 deduplicated tags (Mountain, Sunrise)');
+
+    $tagRollup = $analyticsDay4->getTagTopicRollup($userId, '2026-11-28', '2026-12-24', ['type' => 'tag', 'sort' => 'period_views', 'dir' => 'desc']);
+    $assertSame('mountain', $tagRollup[0]['tag_slug'], 'Tag rollup ranks mountain first');
+    $assertSame(2, $tagRollup[0]['photos_count'], 'Mountain tag spans 2 photos');
+    $assertSame(830, $tagRollup[0]['period_views'], 'Mountain tag sums period_views (580 + 250)');
+    $assertSame(2, $tagRollup[0]['period_collections'], 'Mountain tag sums period_collections (+2)');
+
+    $topicRollup = $analyticsDay4->getTagTopicRollup($userId, '2026-11-28', '2026-12-24', ['type' => 'topic']);
+    $assertSame('nature', $topicRollup[0]['tag_slug'], 'Topic rollup includes nature');
+    $assertSame(2, $topicRollup[0]['photos_count'], 'Nature topic spans 2 photos');
+
+    $filteredByTag = $analyticsDay4->getPeriodLeaderboard($userId, '2026-11-28', '2026-12-24', ['tag' => 'sunrise']);
+    $assertSame(1, count($filteredByTag), 'Leaderboard tag filter returns only matching photo');
+    $assertSame('weekend-photo', $filteredByTag[0]['photo_id'], 'Leaderboard tag filter matches weekend-photo');
+
+    $filteredBySearchTag = $analyticsDay4->getPeriodLeaderboard($userId, '2026-11-28', '2026-12-24', ['q' => 'Sunrise']);
+    $assertSame(1, count($filteredBySearchTag), 'Leaderboard search query matches photo tag_title');
+
+    $saveFeaturedMethod->invoke($syncService, [
+        ['slug' => 'nature', 'title' => 'Nature', 'total_photos' => 100000, 'links' => ['html' => 'https://unsplash.com/t/nature']],
+        ['slug' => '3d-renders', 'title' => '3D Renders', 'total_photos' => 50000, 'links' => ['html' => 'https://unsplash.com/t/3d-renders']],
+    ], $day4Now);
+
+    $coverage = $analyticsDay4->getFeaturedTopicsWithCoverage($userId);
+    $assertSame(2, count($coverage), 'Featured topics coverage returns 2 topics');
+    $assertSame(2, $coverage[0]['user_photos_count'], 'Nature featured topic shows 2 portfolio photos');
+    $assertSame(0, $coverage[1]['user_photos_count'], '3D Renders featured topic shows 0 portfolio photos');
+
     $pdo->rollBack();
-    echo "PASS: All {$assertions} SyncService Day-0 & collection tracking assertions passed!\n";
+    echo "PASS: All {$assertions} SyncService Day-0, collection, and tag/topic assertions passed!\n";
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) {
         $pdo->rollBack();
