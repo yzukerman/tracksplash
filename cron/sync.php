@@ -57,7 +57,7 @@ try {
         $sql .= ' AND id = :user_id';
         $params['user_id'] = $targetUserId;
     } elseif (!$force) {
-        $sql .= ' AND (last_synced_at IS NULL OR last_synced_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 23 HOUR))';
+        $sql .= ' AND (last_synced_at IS NULL OR last_synced_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 350 MINUTE))';
     }
 
     $sql .= ' ORDER BY last_synced_at ASC';

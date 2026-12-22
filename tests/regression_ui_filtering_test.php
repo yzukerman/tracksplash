@@ -288,6 +288,32 @@ try {
     $assertTrue(substr_count($dashHtml, 'name="topic" value="nature"') >= 2, 'Dashboard preserves topic in both Search and Custom Range forms');
     $assertTrue(substr_count($dashHtml, 'name="tag" value="alpine"') >= 2, 'Dashboard preserves tag in both Search and Custom Range forms');
 
+    // Regression E: Admin-only Sync Now UI + 6-hour cron cadence
+    $syncHealth = $analytics->getSyncHealth($userId);
+    $logs = $analytics->getSyncLogs($userId, 30);
+    $limit = 30;
+    $csrfToken = 'test-csrf-token';
+    $syncFlash = null;
+
+    $currentUser = ['unsplash_username' => 'regression_user', 'role' => 'user'];
+    ob_start();
+    require __DIR__ . '/../templates/sync_log.php';
+    $userSyncHtml = (string) ob_get_clean();
+    $assertTrue(!str_contains($userSyncHtml, '/sync-log/run'), 'Non-admin user does not see Sync Now button');
+
+    $currentUser = ['unsplash_username' => 'regression_user', 'role' => 'admin'];
+    ob_start();
+    require __DIR__ . '/../templates/sync_log.php';
+    $adminSyncHtml = (string) ob_get_clean();
+    $assertTrue(str_contains($adminSyncHtml, 'action="/sync-log/run"'), 'Admin user sees Sync Now form');
+    $assertTrue(str_contains($adminSyncHtml, 'Sync Now'), 'Admin user sees Sync Now button');
+
+    $cronSrc = (string) file_get_contents(__DIR__ . '/../cron/sync.php');
+    $assertTrue(str_contains($cronSrc, 'INTERVAL 350 MINUTE'), 'Cron sync uses 6-hour (350-minute) interval');
+
+    $indexSrc = (string) file_get_contents(__DIR__ . '/../public/index.php');
+    $assertTrue(str_contains($indexSrc, "\$path === '/sync-log/run' && \$method === 'POST'"), 'POST /sync-log/run route exists');
+
     $pdo->rollBack();
     echo "PASS: All {$assertions} UI & filtering regression assertions passed!\n";
 } catch (Throwable $e) {
