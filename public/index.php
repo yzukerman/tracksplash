@@ -44,7 +44,12 @@ if ($isProduction) {
 }
 
 set_exception_handler(static function (Throwable $e) use ($isProduction, $path): void {
-    error_log(sprintf('[Tracksplash] Unhandled %s: %s in %s:%d', $e::class, $e->getMessage(), $e->getFile(), $e->getLine()));
+    $errLine = sprintf('[%s UTC] [Tracksplash] Unhandled %s: %s in %s:%d', gmdate('Y-m-d H:i:s'), $e::class, $e->getMessage(), $e->getFile(), $e->getLine());
+    error_log($errLine);
+    $logDir = dirname(__DIR__) . '/logs';
+    if (is_dir($logDir) && is_writable($logDir)) {
+        @file_put_contents($logDir . '/app_error.log', $errLine . "\n", FILE_APPEND);
+    }
     if (!headers_sent()) {
         http_response_code(500);
         if (str_starts_with($path, '/api/')) {
