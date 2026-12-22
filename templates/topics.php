@@ -159,7 +159,7 @@ $isTopicsMode = $filters['type'] === 'topics';
                     ['key' => '7', 'label' => '7D', 'min_days' => 7],
                     ['key' => '30', 'label' => '30D', 'min_days' => 30],
                     ['key' => '90', 'label' => '90D', 'min_days' => 90],
-                    ['key' => 'all', 'label' => 'All', 'min_days' => 0],
+                    ['key' => 'all', 'label' => 'All Data Available', 'min_days' => 0],
                 ];
                 ?>
                 <?php foreach ($presetButtons as $btn): ?>
@@ -242,8 +242,7 @@ $isTopicsMode = $filters['type'] === 'topics';
                             $filterParam = $row['tag_type'] === 'topic' ? 'topic' : 'tag';
                             $drillUrl = '/?' . http_build_query([
                                 $filterParam => $row['tag_slug'],
-                                'start' => $filters['start'],
-                                'end' => $filters['end'],
+                                'preset' => $filters['preset'],
                             ]);
                             $pColl = (int) $row['period_collections'];
                             ?>

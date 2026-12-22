@@ -357,6 +357,12 @@ $range = $summary['range'];
             <?php if ($filters['q'] !== ''): ?>
                 <input type="hidden" name="q" value="<?= $e($filters['q']) ?>">
             <?php endif; ?>
+            <?php if (!empty($filters['tag'])): ?>
+                <input type="hidden" name="tag" value="<?= $e((string) $filters['tag']) ?>">
+            <?php endif; ?>
+            <?php if (!empty($filters['topic'])): ?>
+                <input type="hidden" name="topic" value="<?= $e((string) $filters['topic']) ?>">
+            <?php endif; ?>
             <label class="flex items-center gap-2 text-slate-300">
                 <span>Start</span>
                 <input
