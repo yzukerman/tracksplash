@@ -410,6 +410,15 @@ $range = $summary['range'];
             </div>
         <?php else: ?>
             <div class="overflow-x-auto">
+                <?php
+                $hasCollectionsData = false;
+                foreach ($leaderboard as $lbRow) {
+                    if (($lbRow['collections_total'] ?? null) !== null) {
+                        $hasCollectionsData = true;
+                        break;
+                    }
+                }
+                ?>
                 <table class="w-full text-left border-collapse">
                     <thead>
                         <tr class="border-b border-slate-800 bg-slate-900/90 text-[11px] uppercase tracking-wider">
@@ -418,7 +427,9 @@ $range = $summary['range'];
                             <th class="py-3 px-3 text-right font-semibold"><?= $sortLink('period_downloads', 'Downloads', 'Downloads earned strictly within the selected date range (sum of daily download deltas).') ?></th>
                             <th class="py-3 px-3 text-right font-semibold"><?= $sortLink('download_rate', 'DL Rate', 'Download conversion rate in the selected window: (Period Downloads ÷ Period Views) × 100.') ?></th>
                             <th class="py-3 px-3 text-right font-semibold"><?= $sortLink('daily_velocity', 'Velocity / d', 'Average views per active day in the selected range: Period Views ÷ Active Days. Photos uploaded mid-window only count days since upload.') ?></th>
-                            <th class="py-3 px-3 text-right font-semibold"><?= $sortLink('collections_total', 'Collections', 'Number of Unsplash public collections including this photo (updated via rotating daily sync), plus net change in the selected period.') ?></th>
+                            <?php if ($hasCollectionsData): ?>
+                                <th class="py-3 px-3 text-right font-semibold"><?= $sortLink('collections_total', 'Collections', 'Number of Unsplash public collections including this photo (updated via rotating daily sync), plus net change in the selected period.') ?></th>
+                            <?php endif; ?>
                             <th class="py-3 pl-3 pr-4 text-right font-semibold"><?= $sortLink('lifetime_views', 'Lifetime Views', 'Cumulative all-time Unsplash views from the latest snapshot (for context without dominating period rankings).') ?></th>
                         </tr>
                     </thead>
@@ -469,18 +480,20 @@ $range = $summary['range'];
                                 <td class="py-2.5 px-3 text-right text-emerald-300/90 tabular-nums">
                                     <?= number_format((float) $row['daily_velocity'], 1) ?>
                                 </td>
-                                <td class="py-2.5 px-3 text-right tabular-nums">
-                                    <?php if ($collectionsTotal !== null): ?>
-                                        <span class="text-slate-200"><?= number_format((int) $collectionsTotal) ?></span>
-                                        <?php if ($periodCollections !== 0): ?>
-                                            <span class="ml-1 text-[11px] font-medium <?= $periodCollections > 0 ? 'text-emerald-300' : 'text-rose-300' ?>">
-                                                <?= ($periodCollections > 0 ? '+' : '') . number_format($periodCollections) ?>
-                                            </span>
+                                <?php if ($hasCollectionsData): ?>
+                                    <td class="py-2.5 px-3 text-right tabular-nums">
+                                        <?php if ($collectionsTotal !== null): ?>
+                                            <span class="text-slate-200"><?= number_format((int) $collectionsTotal) ?></span>
+                                            <?php if ($periodCollections !== 0): ?>
+                                                <span class="ml-1 text-[11px] font-medium <?= $periodCollections > 0 ? 'text-emerald-300' : 'text-rose-300' ?>">
+                                                    <?= ($periodCollections > 0 ? '+' : '') . number_format($periodCollections) ?>
+                                                </span>
+                                            <?php endif; ?>
+                                        <?php else: ?>
+                                            <span class="text-slate-600">&mdash;</span>
                                         <?php endif; ?>
-                                    <?php else: ?>
-                                        <span class="text-slate-600">&mdash;</span>
-                                    <?php endif; ?>
-                                </td>
+                                    </td>
+                                <?php endif; ?>
                                 <td class="py-2.5 pl-3 pr-4 text-right text-slate-400 tabular-nums">
                                     <?= number_format((int) $row['lifetime_views']) ?>
                                 </td>

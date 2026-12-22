@@ -351,6 +351,10 @@ final class SyncService
             if (is_array($detail['photo'])) {
                 $this->upsertPhotoTagsAndTopics($userId, $photoId, $detail['photo']);
             }
+
+            // Stamp collections_synced_at whenever GET /photos/{id} succeeds so
+            // photos without related_collections.total aren't re-fetched every run.
+            $this->markPhotoDetailSynced($userId, $photoId, $nowUtc);
         }
 
         return $synced;
@@ -433,6 +437,15 @@ final class SyncService
             'stat_date' => $statDate,
         ]);
 
+        $this->markPhotoDetailSynced($userId, $photoId, $nowUtc);
+    }
+
+    /**
+     * Stamps photos.collections_synced_at so rotated detail sync advances even when
+     * Unsplash omits related_collections.total.
+     */
+    private function markPhotoDetailSynced(int $userId, string $photoId, DateTimeImmutable $nowUtc): void
+    {
         $updatePhoto = $this->pdo->prepare(
             'UPDATE photos
              SET collections_synced_at = :synced_at
