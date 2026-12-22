@@ -105,6 +105,20 @@ $infoIcon = static function (string $text) use ($e): string {
                             <dt class="text-slate-500">First Tracked</dt>
                             <dd class="text-slate-200 tabular-nums mt-0.5"><?= $e(substr((string) $photo['first_seen_at'], 0, 10)) ?></dd>
                         </div>
+                        <?php if (($summary['lifetime_collections'] ?? null) !== null): ?>
+                            <?php $pColl = (int) ($summary['period_collections'] ?? 0); ?>
+                            <div class="col-span-2 pt-1">
+                                <dt class="text-slate-500">Public Collections</dt>
+                                <dd class="text-slate-200 tabular-nums mt-0.5 flex items-center gap-2">
+                                    <span><?= number_format((int) $summary['lifetime_collections']) ?></span>
+                                    <?php if ($pColl !== 0): ?>
+                                        <span class="text-[11px] font-medium <?= $pColl > 0 ? 'text-emerald-300' : 'text-rose-300' ?>">
+                                            (<?= ($pColl > 0 ? '+' : '') . number_format($pColl) ?> in window)
+                                        </span>
+                                    <?php endif; ?>
+                                </dd>
+                            </div>
+                        <?php endif; ?>
                     </dl>
 
                     <?php if (!empty($photo['topics'])): ?>
@@ -172,15 +186,6 @@ $infoIcon = static function (string $text) use ($e): string {
                     </div>
                     <div class="rounded-lg bg-slate-950/70 p-3">
                         <div class="inline-flex items-center gap-1.5 text-xs text-slate-500">
-                            Collections
-                            <?= $infoIcon('Total Unsplash public collections including this photo (related_collections.total).') ?>
-                        </div>
-                        <div class="text-lg font-semibold text-white tabular-nums mt-0.5">
-                            <?= ($summary['lifetime_collections'] ?? null) !== null ? number_format((int) $summary['lifetime_collections']) : '&mdash;' ?>
-                        </div>
-                    </div>
-                    <div class="rounded-lg bg-slate-950/70 p-3 col-span-2">
-                        <div class="inline-flex items-center gap-1.5 text-xs text-slate-500">
                             Lifetime DL Rate
                             <?= $infoIcon('All-time download conversion rate: (Lifetime Downloads ÷ Lifetime Views) × 100.') ?>
                         </div>
@@ -244,7 +249,7 @@ $infoIcon = static function (string $text) use ($e): string {
                     </div>
                 </div>
 
-                <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-5">
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
                     <div class="rounded-lg bg-slate-950/70 border border-slate-800/70 p-3">
                         <div class="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-500">
                             Period Views
@@ -281,16 +286,6 @@ $infoIcon = static function (string $text) use ($e): string {
                             <?= number_format((float) $summary['daily_velocity'], 1) ?> / day
                         </div>
                     </div>
-                    <div class="rounded-lg bg-slate-950/70 border border-slate-800/70 p-3 col-span-2 sm:col-span-1">
-                        <div class="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-500">
-                            Collections &Delta;
-                            <?= $infoIcon('Net change in public Unsplash collections including this photo during the selected window.') ?>
-                        </div>
-                        <?php $pColl = (int) ($summary['period_collections'] ?? 0); ?>
-                        <div id="metric-period-collections" class="text-xl font-semibold tabular-nums mt-1 <?= $pColl > 0 ? 'text-emerald-300' : ($pColl < 0 ? 'text-rose-300' : 'text-white') ?>">
-                            <?= ($pColl > 0 ? '+' : '') . number_format($pColl) ?>
-                        </div>
-                    </div>
                 </div>
 
                 <!-- Dual-Axis Chart Container -->
@@ -302,22 +297,6 @@ $infoIcon = static function (string $text) use ($e): string {
                         No daily snapshots recorded in this window yet.
                     </div>
                     <canvas id="photo-trend-canvas"></canvas>
-                </div>
-            </div>
-
-            <!-- Collection Membership Trend -->
-            <div id="collections-trend-section" class="hidden rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <div>
-                        <h2 class="inline-flex items-center gap-1.5 text-sm font-semibold text-white">
-                            Collection Membership Trend
-                            <?= $infoIcon('Tracks how many Unsplash public collections include this photo over time (Daily shows net additions/removals; Cumulative shows total collections).') ?>
-                        </h2>
-                        <p class="text-xs text-slate-400 mt-0.5">Public collection inclusions over the selected window.</p>
-                    </div>
-                </div>
-                <div class="relative h-56">
-                    <canvas id="collections-trend-canvas"></canvas>
                 </div>
             </div>
 
