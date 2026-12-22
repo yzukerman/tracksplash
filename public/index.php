@@ -844,6 +844,24 @@ if ($path === '/sync-log/run' && $method === 'POST') {
                 ),
             ];
         }
+    } catch (Throwable $e) {
+        $errLine = sprintf(
+            '[%s UTC] Manual sync failed (%s): %s in %s:%d',
+            gmdate('Y-m-d H:i:s'),
+            $e::class,
+            $e->getMessage(),
+            $e->getFile(),
+            $e->getLine()
+        );
+        error_log('[Tracksplash] ' . $errLine);
+        $logDir = dirname(__DIR__) . '/logs';
+        if (is_dir($logDir) && is_writable($logDir)) {
+            @file_put_contents($logDir . '/sync_error.log', $errLine . "\n", FILE_APPEND);
+        }
+        $_SESSION['sync_flash'] = [
+            'type' => 'error',
+            'message' => 'Sync failed: ' . $e->getMessage(),
+        ];
     } finally {
         flock($lockHandle, LOCK_UN);
         fclose($lockHandle);
