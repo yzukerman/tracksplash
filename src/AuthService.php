@@ -252,6 +252,74 @@ final class AuthService
     }
 
     /**
+     * Issues a one-time self-service password reset token for an active user,
+     * subject to a per-user cooldown to prevent email flooding.
+     *
+     * @return array{token: string, email: string, expires_minutes: int}|null
+     */
+    public function createSelfServiceResetToken(
+        string $email,
+        int $ttlMinutes = 60,
+        int $cooldownMinutes = 5
+    ): ?array {
+        $normalizedEmail = strtolower(trim($email));
+        if ($normalizedEmail === '' || filter_var($normalizedEmail, FILTER_VALIDATE_EMAIL) === false) {
+            return null;
+        }
+
+        $userStmt = $this->pdo->prepare(
+            'SELECT id, email
+             FROM users
+             WHERE email = :email AND is_active = 1
+             LIMIT 1'
+        );
+        $userStmt->execute(['email' => $normalizedEmail]);
+        $user = $userStmt->fetch();
+        if ($user === false) {
+            return null;
+        }
+
+        $userId = (int) $user['id'];
+        $ttl = max(5, min(1440, $ttlMinutes));
+        $cooldown = max(0, min(60, $cooldownMinutes));
+
+        if ($cooldown > 0) {
+            $recentStmt = $this->pdo->prepare(
+                'SELECT id
+                 FROM password_reset_tokens
+                 WHERE user_id = :user_id
+                   AND used_at IS NULL
+                   AND created_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL :cooldown MINUTE)
+                 LIMIT 1'
+            );
+            $recentStmt->bindValue(':user_id', $userId, PDO::PARAM_INT);
+            $recentStmt->bindValue(':cooldown', $cooldown, PDO::PARAM_INT);
+            $recentStmt->execute();
+            if ($recentStmt->fetch() !== false) {
+                return null;
+            }
+        }
+
+        $rawToken = bin2hex(random_bytes(32));
+        $tokenHash = hash('sha256', $rawToken);
+
+        $insert = $this->pdo->prepare(
+            'INSERT INTO password_reset_tokens (user_id, token_hash, created_by_admin_id, expires_at)
+             VALUES (:user_id, :token_hash, NULL, DATE_ADD(UTC_TIMESTAMP(), INTERVAL :ttl MINUTE))'
+        );
+        $insert->bindValue(':user_id', $userId, PDO::PARAM_INT);
+        $insert->bindValue(':token_hash', $tokenHash, PDO::PARAM_STR);
+        $insert->bindValue(':ttl', $ttl, PDO::PARAM_INT);
+        $insert->execute();
+
+        return [
+            'token' => $rawToken,
+            'email' => (string) $user['email'],
+            'expires_minutes' => $ttl,
+        ];
+    }
+
+    /**
      * Validates a raw password reset token without consuming it.
      *
      * @return array{token_id: int, user_id: int, email: string, expires_at: string}|null

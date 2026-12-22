@@ -9,9 +9,11 @@ if (PHP_SAPI !== 'cli') {
 
 require_once __DIR__ . '/../src/Database.php';
 require_once __DIR__ . '/../src/AuthService.php';
+require_once __DIR__ . '/../src/Mailer.php';
 
 use Tracksplash\AuthService;
 use Tracksplash\Database;
+use Tracksplash\Mailer;
 
 $configPath = __DIR__ . '/../config/config.php';
 if (!is_file($configPath)) {
@@ -349,6 +351,99 @@ try {
         ]);
         $assertSame(302, $login2['status'], 'Login with reset password succeeds');
         $assertSame('/', $login2['headers']['location'][0] ?? null, 'Login with reset password redirects to /');
+
+        // 10. Self-Service Forgot Password Email Flow (AuthService + Mailer log driver + anti-enumeration)
+        $assertSame(null, $localAuth->createSelfServiceResetToken('nonexistent-' . bin2hex(random_bytes(4)) . '@example.com'), 'Unknown email returns null token');
+
+        $selfIssued = $localAuth->createSelfServiceResetToken($userEmail, 60, 5);
+        $assertTrue($selfIssued !== null, 'Self-service reset token issued for active user');
+        $assertSame($userEmail, $selfIssued['email'] ?? null, 'Self-service token returns normalized email');
+        $assertSame(60, $selfIssued['expires_minutes'] ?? null, 'Self-service token defaults to 60 minutes');
+
+        // Verify created_by_admin_id IS NULL in DB
+        $tokCheck = $pdo->prepare('SELECT created_by_admin_id FROM password_reset_tokens WHERE token_hash = :th LIMIT 1');
+        $tokCheck->execute(['th' => hash('sha256', (string) $selfIssued['token'])]);
+        $tokRow = $tokCheck->fetch();
+        $assertTrue($tokRow !== false && $tokRow['created_by_admin_id'] === null, 'Self-service token has NULL created_by_admin_id');
+
+        // Cooldown throttling blocks immediate repeat request
+        $assertSame(null, $localAuth->createSelfServiceResetToken($userEmail, 60, 5), 'Cooldown throttles immediate repeat self-service reset');
+
+        // Mailer 'log' driver writes recipient, subject, and reset URL
+        $tempMailLog = tempnam(sys_get_temp_dir(), 'ts_mail_');
+        try {
+            $mailer = new Mailer([
+                'driver' => 'log',
+                'from_address' => 'noreply@example.com',
+                'from_name' => 'Tracksplash Test',
+                'log_path' => $tempMailLog,
+            ]);
+            $resetLink = 'http://127.0.0.1/reset-password?token=' . $selfIssued['token'];
+            $mailer->send($userEmail, 'Tracksplash Password Reset', "Reset here: {$resetLink}");
+            $logContents = (string) file_get_contents($tempMailLog);
+            $assertTrue(str_contains($logContents, $userEmail), 'Mail log contains recipient email');
+            $assertTrue(str_contains($logContents, $resetLink), 'Mail log contains reset URL');
+        } finally {
+            @unlink($tempMailLog);
+        }
+
+        // HTTP anti-enumeration: unknown vs. known email return identical 200 generic confirmation
+        $forgotAnonCookie = tempnam(sys_get_temp_dir(), 'ts_f_anon_');
+        try {
+            $fg1 = $httpRequest('GET', '/forgot-password', $forgotAnonCookie);
+            $fgCsrf = $extractCsrf($fg1['body']);
+
+            $badCsrfPost = $httpRequest('POST', '/forgot-password', $forgotAnonCookie, [
+                'csrf_token' => 'invalid-csrf',
+                'email' => $userEmail,
+            ]);
+            $assertSame(200, $badCsrfPost['status'], 'POST /forgot-password with invalid CSRF returns 200 error page');
+            $assertTrue(str_contains($badCsrfPost['body'], 'Invalid session token'), 'Invalid CSRF error shown on /forgot-password');
+
+            $unknownPost = $httpRequest('POST', '/forgot-password', $forgotAnonCookie, [
+                'csrf_token' => $fgCsrf,
+                'email' => 'nobody-' . bin2hex(random_bytes(4)) . '@example.com',
+            ]);
+            $knownPost = $httpRequest('POST', '/forgot-password', $forgotAnonCookie, [
+                'csrf_token' => $fgCsrf,
+                'email' => $userEmail,
+            ]);
+            $assertSame(200, $unknownPost['status'], 'Unknown email POST /forgot-password returns 200');
+            $assertSame(200, $knownPost['status'], 'Known email POST /forgot-password returns 200');
+            $assertTrue(str_contains($unknownPost['body'], 'If an active account exists for that email'), 'Unknown email shows generic confirmation');
+            $assertTrue(str_contains($knownPost['body'], 'If an active account exists for that email'), 'Known email shows identical generic confirmation');
+        } finally {
+            @unlink($forgotAnonCookie);
+        }
+
+        // Redeem self-service token over HTTP & log in with new password
+        $selfResetCookie = tempnam(sys_get_temp_dir(), 'ts_self_reset_');
+        try {
+            $selfForm = $httpRequest('GET', '/reset-password?token=' . $selfIssued['token'], $selfResetCookie);
+            $assertSame(200, $selfForm['status'], 'Self-service reset URL returns 200');
+            $selfResetCsrf = $extractCsrf($selfForm['body']);
+
+            $selfRedeem = $httpRequest('POST', '/reset-password', $selfResetCookie, [
+                'csrf_token' => $selfResetCsrf,
+                'token' => $selfIssued['token'],
+                'new_password' => 'SelfServicePass99!',
+                'confirm_password' => 'SelfServicePass99!',
+            ]);
+            $assertSame(200, $selfRedeem['status'], 'Self-service token redemption returns 200');
+            $assertTrue(str_contains($selfRedeem['body'], 'Your password has been reset'), 'Self-service reset confirmation shown');
+
+            $loginForm3 = $httpRequest('GET', '/login', $selfResetCookie);
+            $loginCsrf3 = $extractCsrf($loginForm3['body']);
+            $login3 = $httpRequest('POST', '/login', $selfResetCookie, [
+                'csrf_token' => $loginCsrf3,
+                'email' => $userEmail,
+                'password' => 'SelfServicePass99!',
+            ]);
+            $assertSame(302, $login3['status'], 'Login after self-service reset succeeds');
+            $assertSame('/', $login3['headers']['location'][0] ?? null, 'Login after self-service reset redirects to /');
+        } finally {
+            @unlink($selfResetCookie);
+        }
     } finally {
         @unlink($resetCookie);
     }

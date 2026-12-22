@@ -7,11 +7,13 @@ require_once __DIR__ . '/../src/Crypto.php';
 require_once __DIR__ . '/../src/AuthService.php';
 require_once __DIR__ . '/../src/AdminUserService.php';
 require_once __DIR__ . '/../src/AnalyticsService.php';
+require_once __DIR__ . '/../src/Mailer.php';
 
 use Tracksplash\AdminUserService;
 use Tracksplash\AnalyticsService;
 use Tracksplash\AuthService;
 use Tracksplash\Database;
+use Tracksplash\Mailer;
 
 $configPath = __DIR__ . '/../config/config.php';
 if (!is_file($configPath)) {
@@ -182,16 +184,19 @@ if ($path === '/forgot-password' && ($method === 'GET' || $method === 'POST')) {
     }
 
     $error = null;
+    $success = null;
+    $emailValue = '';
+
     if ($method === 'POST') {
         $csrfToken = $_POST['csrf_token'] ?? null;
-        $rawInput = trim((string) ($_POST['token_input'] ?? ''));
+        $rawTokenInput = trim((string) ($_POST['token_input'] ?? ''));
 
         if (!$auth->verifyCsrfToken(is_string($csrfToken) ? $csrfToken : null)) {
             $error = 'Invalid session token. Please refresh and try again.';
-        } else {
-            $extractedToken = $rawInput;
-            if (str_contains($rawInput, 'token=')) {
-                $query = parse_url($rawInput, PHP_URL_QUERY);
+        } elseif ($rawTokenInput !== '') {
+            $extractedToken = $rawTokenInput;
+            if (str_contains($rawTokenInput, 'token=')) {
+                $query = parse_url($rawTokenInput, PHP_URL_QUERY);
                 if (is_string($query)) {
                     parse_str($query, $parsedQuery);
                     if (is_string($parsedQuery['token'] ?? null)) {
@@ -201,10 +206,39 @@ if ($path === '/forgot-password' && ($method === 'GET' || $method === 'POST')) {
             }
 
             if ($extractedToken === '') {
-                $error = 'Please enter a password reset token or link.';
+                $error = 'Please enter a valid password reset token or link.';
             } else {
                 header('Location: /reset-password?token=' . urlencode($extractedToken));
                 exit;
+            }
+        } else {
+            $emailValue = strtolower(trim((string) ($_POST['email'] ?? '')));
+            if ($emailValue === '' || filter_var($emailValue, FILTER_VALIDATE_EMAIL) === false) {
+                $error = 'Please enter a valid email address.';
+            } else {
+                $issued = $auth->createSelfServiceResetToken($emailValue);
+                if ($issued !== null) {
+                    $baseUrl = $appUrl !== '' ? $appUrl : 'http://localhost:8080';
+                    $resetUrl = $baseUrl . '/reset-password?token=' . urlencode($issued['token']);
+                    $mailConfig = is_array($config['mail'] ?? null) ? $config['mail'] : [];
+                    $mailer = new Mailer($mailConfig);
+
+                    $body = implode("\n\n", [
+                        'Hello,',
+                        'We received a request to reset your Tracksplash password.',
+                        "Reset your password using this one-time link (valid for {$issued['expires_minutes']} minutes):\n{$resetUrl}",
+                        'If you did not request this, you can safely ignore this email.',
+                    ]);
+
+                    try {
+                        $mailer->send($issued['email'], 'Tracksplash Password Reset', $body);
+                    } catch (Throwable $mailErr) {
+                        error_log('[Tracksplash] Password reset email failed: ' . $mailErr->getMessage());
+                    }
+                }
+
+                $success = 'If an active account exists for that email, we\'ve sent a password reset link. Check your inbox (and spam folder).';
+                $emailValue = '';
             }
         }
     }
