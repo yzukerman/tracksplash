@@ -325,6 +325,11 @@ try {
     $dashNoCollHtml = (string) ob_get_clean();
     $assertTrue(!str_contains($dashNoCollHtml, 'sort=collections_total'), 'Dashboard hides Collections column when all rows have null collections_total');
 
+    // Regression G: Sticky table headers on Dashboard and Topics & Tags
+    $assertTrue(str_contains($dashHtml, '<thead class="sticky top-0 z-10'), 'Dashboard table header is sticky');
+    $topicsSrc = (string) file_get_contents(__DIR__ . '/../templates/topics.php');
+    $assertTrue(str_contains($topicsSrc, '<thead class="sticky top-0 z-10'), 'Topics & Tags table header is sticky');
+
     $pdo->rollBack();
     echo "PASS: All {$assertions} UI & filtering regression assertions passed!\n";
 } catch (Throwable $e) {
