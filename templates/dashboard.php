@@ -409,7 +409,7 @@ $range = $summary['range'];
                 <?php endif; ?>
             </div>
         <?php else: ?>
-            <div class="overflow-x-auto">
+            <div class="max-h-[75vh] overflow-auto">
                 <?php
                 $hasCollectionsData = false;
                 foreach ($leaderboard as $lbRow) {
@@ -420,8 +420,8 @@ $range = $summary['range'];
                 }
                 ?>
                 <table class="w-full text-left border-collapse">
-                    <thead>
-                        <tr class="border-b border-slate-800 bg-slate-900/90 text-[11px] uppercase tracking-wider">
+                    <thead class="sticky top-0 z-10 bg-slate-900/95 backdrop-blur shadow-[0_1px_0_0_rgb(30,41,59)]">
+                        <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider">
                             <th class="py-3 pl-4 pr-3 font-semibold"><?= $sortLink('uploaded_at', 'Photo / Uploaded') ?></th>
                             <th class="py-3 px-3 text-right font-semibold"><?= $sortLink('period_views', 'Period Views', 'Views earned strictly within the selected date range (sum of daily view deltas).') ?></th>
                             <th class="py-3 px-3 text-right font-semibold"><?= $sortLink('period_downloads', 'Downloads', 'Downloads earned strictly within the selected date range (sum of daily download deltas).') ?></th>
