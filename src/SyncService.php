@@ -99,6 +99,7 @@ final class SyncService
             }
 
             if ($status === 'success' && ($rateLimitRemaining === null || $rateLimitRemaining >= self::MIN_RATE_LIMIT_REMAINING)) {
+                $this->syncFeaturedTopicsIfDue($now, $rateLimitRemaining, $apiCallsMade);
                 $this->syncCollectionCounts($userId, $statDate, $now, $rateLimitRemaining, $apiCallsMade);
             }
 
@@ -346,6 +347,10 @@ final class SyncService
                 );
                 $synced++;
             }
+
+            if (is_array($detail['photo'])) {
+                $this->upsertPhotoTagsAndTopics($userId, $photoId, $detail['photo']);
+            }
         }
 
         return $synced;
@@ -439,5 +444,207 @@ final class SyncService
             'user_id' => $userId,
             'photo_id' => $photoId,
         ]);
+    }
+
+    /**
+     * Replaces a photo's tags and approved editorial topics from GET /photos/{id}.
+     *
+     * @param array<string, mixed> $photo
+     */
+    private function upsertPhotoTagsAndTopics(int $userId, string $photoId, array $photo): void
+    {
+        /** @var array<string, array{type: string, slug: string, title: string}> $entries */
+        $entries = [];
+
+        if (is_array($photo['tags'] ?? null)) {
+            foreach ($photo['tags'] as $tag) {
+                if (!is_array($tag)) {
+                    continue;
+                }
+                $title = trim((string) ($tag['title'] ?? ''));
+                if ($title === '') {
+                    continue;
+                }
+                $slug = mb_substr($this->normalizeTagSlug($title), 0, 100);
+                if ($slug === '') {
+                    continue;
+                }
+                $entries['tag:' . $slug] = [
+                    'type' => 'tag',
+                    'slug' => $slug,
+                    'title' => mb_substr($title, 0, 150),
+                ];
+            }
+        }
+
+        if (is_array($photo['topics'] ?? null)) {
+            foreach ($photo['topics'] as $topic) {
+                if (!is_array($topic)) {
+                    continue;
+                }
+                $title = trim((string) ($topic['title'] ?? ''));
+                $rawSlug = trim((string) ($topic['slug'] ?? $title));
+                $slug = mb_substr($this->normalizeTagSlug($rawSlug), 0, 100);
+                if ($slug === '') {
+                    continue;
+                }
+                $entries['topic:' . $slug] = [
+                    'type' => 'topic',
+                    'slug' => $slug,
+                    'title' => mb_substr($title !== '' ? $title : $slug, 0, 150),
+                ];
+            }
+        }
+
+        if (is_array($photo['topic_submissions'] ?? null)) {
+            foreach ($photo['topic_submissions'] as $rawSlug => $submission) {
+                if (!is_array($submission) || ($submission['status'] ?? '') !== 'approved') {
+                    continue;
+                }
+                $slug = mb_substr($this->normalizeTagSlug((string) $rawSlug), 0, 100);
+                if ($slug === '' || isset($entries['topic:' . $slug])) {
+                    continue;
+                }
+                $title = ucwords(str_replace(['-', '_'], ' ', $slug));
+                $entries['topic:' . $slug] = [
+                    'type' => 'topic',
+                    'slug' => $slug,
+                    'title' => mb_substr($title, 0, 150),
+                ];
+            }
+        }
+
+        $startedTx = !$this->pdo->inTransaction();
+        if ($startedTx) {
+            $this->pdo->beginTransaction();
+        }
+        try {
+            $del = $this->pdo->prepare('DELETE FROM photo_tags WHERE user_id = :user_id AND photo_id = :photo_id');
+            $del->execute([
+                'user_id' => $userId,
+                'photo_id' => $photoId,
+            ]);
+
+            if ($entries !== []) {
+                $ins = $this->pdo->prepare(
+                    'INSERT INTO photo_tags (user_id, photo_id, tag_slug, tag_type, tag_title)
+                     VALUES (:user_id, :photo_id, :tag_slug, :tag_type, :tag_title)'
+                );
+                foreach ($entries as $entry) {
+                    $ins->execute([
+                        'user_id' => $userId,
+                        'photo_id' => $photoId,
+                        'tag_slug' => $entry['slug'],
+                        'tag_type' => $entry['type'],
+                        'tag_title' => $entry['title'],
+                    ]);
+                }
+            }
+
+            if ($startedTx) {
+                $this->pdo->commit();
+            }
+        } catch (Throwable $e) {
+            if ($startedTx && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Refreshes global featured_topics cache at most once per 23 hours.
+     */
+    private function syncFeaturedTopicsIfDue(
+        DateTimeImmutable $nowUtc,
+        ?int &$rateLimitRemaining,
+        int &$apiCallsMade
+    ): void {
+        if ($rateLimitRemaining !== null && $rateLimitRemaining < self::MIN_RATE_LIMIT_REMAINING) {
+            return;
+        }
+
+        $lastStmt = $this->pdo->query('SELECT MAX(fetched_at) AS last_fetched FROM featured_topics');
+        $lastRow = $lastStmt !== false ? $lastStmt->fetch() : false;
+        if ($lastRow !== false && $lastRow['last_fetched'] !== null) {
+            $lastDt = new DateTimeImmutable((string) $lastRow['last_fetched'], new DateTimeZone('UTC'));
+            if (($nowUtc->getTimestamp() - $lastDt->getTimestamp()) < 23 * 3600) {
+                return;
+            }
+        }
+
+        $resp = $this->client->fetchFeaturedTopics(10);
+        $apiCallsMade++;
+        if ($resp['rate_limit_remaining'] !== null) {
+            $rateLimitRemaining = $resp['rate_limit_remaining'];
+        }
+        if (!$resp['ok'] || $resp['topics'] === []) {
+            return;
+        }
+
+        $this->saveFeaturedTopics($resp['topics'], $nowUtc);
+    }
+
+    /**
+     * Replaces the global featured_topics table with the latest editorial list.
+     *
+     * @param array<int, array<string, mixed>> $topics
+     */
+    private function saveFeaturedTopics(array $topics, DateTimeImmutable $nowUtc): void
+    {
+        $nowStr = $nowUtc->format('Y-m-d H:i:s');
+        $startedTx = !$this->pdo->inTransaction();
+        if ($startedTx) {
+            $this->pdo->beginTransaction();
+        }
+        try {
+            $this->pdo->exec('DELETE FROM featured_topics');
+            $ins = $this->pdo->prepare(
+                'INSERT INTO featured_topics (topic_slug, title, description, total_photos, unsplash_url, position, fetched_at)
+                 VALUES (:topic_slug, :title, :description, :total_photos, :unsplash_url, :position, :fetched_at)'
+            );
+
+            $pos = 0;
+            foreach ($topics as $topic) {
+                if (!is_array($topic)) {
+                    continue;
+                }
+                $title = trim((string) ($topic['title'] ?? ''));
+                $slug = mb_substr($this->normalizeTagSlug((string) ($topic['slug'] ?? $title)), 0, 100);
+                if ($slug === '' || $title === '') {
+                    continue;
+                }
+                $desc = isset($topic['description']) && is_string($topic['description']) && trim($topic['description']) !== ''
+                    ? trim($topic['description'])
+                    : null;
+                $links = is_array($topic['links'] ?? null) ? $topic['links'] : [];
+                $url = isset($links['html']) && is_string($links['html']) ? mb_substr($links['html'], 0, 512) : null;
+
+                $ins->execute([
+                    'topic_slug' => $slug,
+                    'title' => mb_substr($title, 0, 150),
+                    'description' => $desc,
+                    'total_photos' => max(0, (int) ($topic['total_photos'] ?? 0)),
+                    'unsplash_url' => $url,
+                    'position' => $pos++,
+                    'fetched_at' => $nowStr,
+                ]);
+            }
+            if ($startedTx) {
+                $this->pdo->commit();
+            }
+        } catch (Throwable $e) {
+            if ($startedTx && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    private function normalizeTagSlug(string $value): string
+    {
+        $slug = mb_strtolower(trim($value));
+        $slug = (string) preg_replace('/\s+/', '-', $slug);
+        return trim($slug, '-');
     }
 }

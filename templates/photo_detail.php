@@ -107,6 +107,34 @@ $infoIcon = static function (string $text) use ($e): string {
                         </div>
                     </dl>
 
+                    <?php if (!empty($photo['topics'])): ?>
+                        <div class="pt-2 border-t border-slate-800 space-y-1.5">
+                            <div class="text-[11px] uppercase tracking-wider text-slate-500">Topics</div>
+                            <div class="flex flex-wrap gap-1.5">
+                                <?php foreach ($photo['topics'] as $topic): ?>
+                                    <a
+                                        href="/?topic=<?= urlencode((string) $topic['slug']) ?>"
+                                        class="px-2 py-0.5 rounded-md text-xs font-medium bg-emerald-950/70 text-emerald-300 border border-emerald-800/50 hover:bg-emerald-900/60 transition"
+                                    ><?= $e((string) $topic['title']) ?></a>
+                                <?php endforeach; ?>
+                            </div>
+                        </div>
+                    <?php endif; ?>
+
+                    <?php if (!empty($photo['tags'])): ?>
+                        <div class="pt-2 border-t border-slate-800 space-y-1.5">
+                            <div class="text-[11px] uppercase tracking-wider text-slate-500">Tags</div>
+                            <div class="flex flex-wrap gap-1.5">
+                                <?php foreach ($photo['tags'] as $tag): ?>
+                                    <a
+                                        href="/?tag=<?= urlencode((string) $tag['slug']) ?>"
+                                        class="px-2 py-0.5 rounded-md text-xs bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700 transition"
+                                    ><?= $e((string) $tag['title']) ?></a>
+                                <?php endforeach; ?>
+                            </div>
+                        </div>
+                    <?php endif; ?>
+
                     <?php if (!empty($photo['unsplash_url'])): ?>
                         <a
                             href="<?= $e((string) $photo['unsplash_url']) ?>"

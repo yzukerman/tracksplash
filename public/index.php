@@ -520,7 +520,7 @@ if ($path === '/' && $method === 'GET') {
     $ageRaw = isset($_GET['age']) ? strtolower(trim((string) $_GET['age'])) : 'all';
     $age = in_array($ageRaw, ['30', '60', '90'], true) ? $ageRaw : 'all';
 
-    $allowedSorts = ['period_views', 'period_downloads', 'download_rate', 'daily_velocity', 'lifetime_views', 'uploaded_at'];
+    $allowedSorts = ['period_views', 'period_downloads', 'download_rate', 'daily_velocity', 'collections_total', 'lifetime_views', 'uploaded_at'];
     $sortRaw = isset($_GET['sort']) ? strtolower(trim((string) $_GET['sort'])) : 'period_views';
     $sort = in_array($sortRaw, $allowedSorts, true) ? $sortRaw : 'period_views';
 
@@ -528,6 +528,8 @@ if ($path === '/' && $method === 'GET') {
     $dir = $dirRaw === 'asc' ? 'asc' : 'desc';
 
     $q = isset($_GET['q']) ? trim((string) $_GET['q']) : '';
+    $tagFilter = isset($_GET['tag']) ? mb_strtolower(trim((string) $_GET['tag'])) : '';
+    $topicFilter = isset($_GET['topic']) ? mb_strtolower(trim((string) $_GET['topic'])) : '';
 
     $summary = $analytics->getPortfolioSummary($userId, $range['start'], $range['end']);
     $leaderboard = $analytics->getPeriodLeaderboard($userId, $range['start'], $range['end'], [
@@ -535,6 +537,8 @@ if ($path === '/' && $method === 'GET') {
         'sort' => $sort,
         'dir' => $dir,
         'q' => $q,
+        'tag' => $tagFilter,
+        'topic' => $topicFilter,
         'min_data_days' => $minDataDays,
     ]);
 
@@ -547,6 +551,8 @@ if ($path === '/' && $method === 'GET') {
         'sort' => $sort,
         'dir' => $dir,
         'q' => $q,
+        'tag' => $tagFilter,
+        'topic' => $topicFilter,
         'min_data_days' => $minDataDays,
     ];
 
@@ -576,6 +582,86 @@ if ($path === '/cohorts' && $method === 'GET') {
     $content = (string) ob_get_clean();
 
     $render('New Releases Spotlight — Tracksplash', $content, $currentUser, $csrfToken, '/cohorts', $syncHealth);
+    exit;
+}
+
+if ($path === '/topics' && $method === 'GET') {
+    $currentUser = $auth->requireAuth();
+    $userId = (int) $currentUser['id'];
+
+    $dataSpan = $analytics->getPortfolioDataSpan($userId);
+    $portfolioDataDays = (int) $dataSpan['data_days'];
+    $enabledPresets = ['all'];
+    if ($portfolioDataDays >= 7) {
+        $enabledPresets[] = '7';
+    }
+    if ($portfolioDataDays >= 30) {
+        $enabledPresets[] = '30';
+    }
+    if ($portfolioDataDays >= 90) {
+        $enabledPresets[] = '90';
+    }
+
+    $presetParam = isset($_GET['preset']) ? strtolower(trim((string) $_GET['preset'])) : '';
+    if (in_array($presetParam, ['7', '30', '90'], true) && in_array($presetParam, $enabledPresets, true)) {
+        $range = $analytics->normalizeDateRange(null, null, (int) $presetParam);
+        $activePreset = $presetParam;
+    } elseif ($presetParam === 'all') {
+        $range = $analytics->normalizeDateRange($dataSpan['first_stat_date'], $dataSpan['last_stat_date'], 30);
+        $activePreset = 'all';
+    } elseif (in_array('30', $enabledPresets, true)) {
+        $range = $analytics->normalizeDateRange(null, null, 30);
+        $activePreset = '30';
+    } else {
+        $range = $analytics->normalizeDateRange($dataSpan['first_stat_date'], $dataSpan['last_stat_date'], 30);
+        $activePreset = 'all';
+    }
+
+    $typeRaw = isset($_GET['type']) ? strtolower(trim((string) $_GET['type'])) : 'tags';
+    $type = $typeRaw === 'topics' ? 'topics' : 'tags';
+    $rollupType = $type === 'topics' ? 'topic' : 'tag';
+
+    $allowedSorts = ['period_views', 'period_downloads', 'download_rate', 'avg_views_per_photo', 'photos_count', 'period_collections', 'tag_title'];
+    $sortRaw = isset($_GET['sort']) ? strtolower(trim((string) $_GET['sort'])) : 'period_views';
+    $sort = in_array($sortRaw, $allowedSorts, true) ? $sortRaw : 'period_views';
+
+    $dirRaw = isset($_GET['dir']) ? strtolower(trim((string) $_GET['dir'])) : 'desc';
+    $dir = $dirRaw === 'asc' ? 'asc' : 'desc';
+
+    $q = isset($_GET['q']) ? trim((string) $_GET['q']) : '';
+    $minPhotos = isset($_GET['min_photos']) && is_numeric($_GET['min_photos'])
+        ? max(1, min(50, (int) $_GET['min_photos']))
+        : 1;
+
+    $featuredTopics = $analytics->getFeaturedTopicsWithCoverage($userId);
+    $rollup = $analytics->getTagTopicRollup($userId, $range['start'], $range['end'], [
+        'type' => $rollupType,
+        'sort' => $sort,
+        'dir' => $dir,
+        'q' => $q,
+        'min_photos' => $minPhotos,
+    ]);
+
+    $filters = [
+        'start' => $range['start'],
+        'end' => $range['end'],
+        'days' => $range['days'],
+        'preset' => $activePreset,
+        'type' => $type,
+        'sort' => $sort,
+        'dir' => $dir,
+        'q' => $q,
+        'min_photos' => $minPhotos,
+    ];
+
+    $syncHealth = $analytics->getSyncHealth($userId);
+    $csrfToken = $auth->getCsrfToken();
+
+    ob_start();
+    require __DIR__ . '/../templates/topics.php';
+    $content = (string) ob_get_clean();
+
+    $render('Topics & Tags — Tracksplash', $content, $currentUser, $csrfToken, '/topics', $syncHealth);
     exit;
 }
 

@@ -291,6 +291,8 @@ final class AnalyticsService
             ? (int) $options['min_data_days']
             : null;
         $query = is_string($options['q'] ?? null) ? trim($options['q']) : '';
+        $tagFilter = is_string($options['tag'] ?? null) ? mb_strtolower(trim($options['tag'])) : '';
+        $topicFilter = is_string($options['topic'] ?? null) ? mb_strtolower(trim($options['topic'])) : '';
 
         $limit = isset($options['limit']) && is_numeric($options['limit'])
             ? max(1, min(1000, (int) $options['limit']))
@@ -327,11 +329,43 @@ final class AnalyticsService
             $params['min_span_days'] = $minDataDays;
         }
 
+        if ($tagFilter !== '') {
+            $whereClauses[] = "EXISTS (
+                SELECT 1 FROM photo_tags pt_tag
+                WHERE pt_tag.user_id = p.user_id
+                  AND pt_tag.photo_id = p.photo_id
+                  AND pt_tag.tag_type = 'tag'
+                  AND pt_tag.tag_slug = :filter_tag_slug
+            )";
+            $params['filter_tag_slug'] = $tagFilter;
+        }
+
+        if ($topicFilter !== '') {
+            $whereClauses[] = "EXISTS (
+                SELECT 1 FROM photo_tags pt_topic
+                WHERE pt_topic.user_id = p.user_id
+                  AND pt_topic.photo_id = p.photo_id
+                  AND pt_topic.tag_type = 'topic'
+                  AND pt_topic.tag_slug = :filter_topic_slug
+            )";
+            $params['filter_topic_slug'] = $topicFilter;
+        }
+
         if ($query !== '') {
             $likePattern = '%' . $this->escapeLikePattern($query) . '%';
-            $whereClauses[] = "(COALESCE(p.description, '') LIKE :search_desc ESCAPE '!' OR p.slug LIKE :search_slug ESCAPE '!')";
+            $whereClauses[] = "(
+                COALESCE(p.description, '') LIKE :search_desc ESCAPE '!'
+                OR p.slug LIKE :search_slug ESCAPE '!'
+                OR EXISTS (
+                    SELECT 1 FROM photo_tags pt_q
+                    WHERE pt_q.user_id = p.user_id
+                      AND pt_q.photo_id = p.photo_id
+                      AND pt_q.tag_title LIKE :search_tag ESCAPE '!'
+                )
+            )";
             $params['search_desc'] = $likePattern;
             $params['search_slug'] = $likePattern;
+            $params['search_tag'] = $likePattern;
         }
 
         $activeDaysExpr = 'CASE
@@ -931,6 +965,30 @@ final class AnalyticsService
         $lifetimeDownloads = (int) $latest['downloads_total'];
         $lifetimeLikes = (int) $latest['likes_total'];
 
+        $tagStmt = $this->pdo->prepare(
+            'SELECT tag_type, tag_slug, tag_title
+             FROM photo_tags
+             WHERE user_id = :user_id AND photo_id = :photo_id
+             ORDER BY tag_type DESC, tag_title ASC'
+        );
+        $tagStmt->execute([
+            'user_id' => $userId,
+            'photo_id' => $photoId,
+        ]);
+        $photoTopics = [];
+        $photoTags = [];
+        foreach ($tagStmt->fetchAll() as $tRow) {
+            $item = [
+                'slug' => (string) $tRow['tag_slug'],
+                'title' => (string) $tRow['tag_title'],
+            ];
+            if ($tRow['tag_type'] === 'topic') {
+                $photoTopics[] = $item;
+            } else {
+                $photoTags[] = $item;
+            }
+        }
+
         return [
             'photo' => [
                 'photo_id' => (string) $photo['photo_id'],
@@ -944,6 +1002,8 @@ final class AnalyticsService
                 'data_days' => $dataDays,
                 'age_days' => (int) $photo['age_days'],
                 'is_active' => (int) $photo['is_active'] === 1,
+                'topics' => $photoTopics,
+                'tags' => $photoTags,
             ],
             'window' => $window,
             'summary' => [
@@ -968,6 +1028,200 @@ final class AnalyticsService
             'likes_total' => $likesTotal,
             'collections_total' => $collectionsTotal,
         ];
+    }
+
+    /**
+     * Aggregates portfolio performance across photo tags or editorial topics
+     * for [startDate, endDate].
+     *
+     * @param array{
+     *   type?: string,
+     *   sort?: string,
+     *   dir?: string,
+     *   q?: string,
+     *   min_photos?: int,
+     *   limit?: int
+     * } $options
+     * @return array<int, array{
+     *   tag_slug: string,
+     *   tag_title: string,
+     *   tag_type: string,
+     *   photos_count: int,
+     *   period_views: int,
+     *   period_downloads: int,
+     *   download_rate: float,
+     *   avg_views_per_photo: float,
+     *   period_collections: int
+     * }>
+     */
+    public function getTagTopicRollup(
+        int $userId,
+        string $startDate,
+        string $endDate,
+        array $options = []
+    ): array {
+        $range = $this->normalizeDateRange($startDate, $endDate);
+        $typeRaw = is_string($options['type'] ?? null) ? strtolower(trim($options['type'])) : 'tag';
+        $tagType = $typeRaw === 'topic' ? 'topic' : 'tag';
+
+        $sortMap = [
+            'period_views' => 'period_views',
+            'period_downloads' => 'period_downloads',
+            'download_rate' => 'download_rate',
+            'avg_views_per_photo' => 'avg_views_per_photo',
+            'photos_count' => 'photos_count',
+            'period_collections' => 'period_collections',
+            'tag_title' => 'tag_title',
+        ];
+        $sortKey = is_string($options['sort'] ?? null) ? strtolower(trim($options['sort'])) : 'period_views';
+        $orderExpr = $sortMap[$sortKey] ?? 'period_views';
+        $orderDir = (is_string($options['dir'] ?? null) && strtolower(trim($options['dir'])) === 'asc') ? 'ASC' : 'DESC';
+
+        $query = is_string($options['q'] ?? null) ? trim($options['q']) : '';
+        $minPhotos = isset($options['min_photos']) && is_numeric($options['min_photos'])
+            ? max(1, (int) $options['min_photos'])
+            : 1;
+        $limit = isset($options['limit']) && is_numeric($options['limit'])
+            ? max(1, min(500, (int) $options['limit']))
+            : 200;
+
+        $whereClauses = [
+            'pt.user_id = :uid_tags',
+            'pt.tag_type = :tag_type',
+            'p.is_active = 1',
+        ];
+        $params = [
+            'uid_period' => $userId,
+            'start_period' => $range['start'],
+            'end_period' => $range['end'],
+            'uid_tags' => $userId,
+            'tag_type' => $tagType,
+        ];
+
+        if ($query !== '') {
+            $whereClauses[] = "pt.tag_title LIKE :search_title ESCAPE '!'";
+            $params['search_title'] = '%' . $this->escapeLikePattern($query) . '%';
+        }
+
+        $sql = 'SELECT
+                pt.tag_slug,
+                MIN(pt.tag_title) AS tag_title,
+                pt.tag_type,
+                COUNT(DISTINCT pt.photo_id) AS photos_count,
+                COALESCE(SUM(ps.period_views), 0) AS period_views,
+                COALESCE(SUM(ps.period_downloads), 0) AS period_downloads,
+                COALESCE(SUM(ps.period_collections), 0) AS period_collections,
+                CASE
+                    WHEN COALESCE(SUM(ps.period_views), 0) > 0
+                        THEN (COALESCE(SUM(ps.period_downloads), 0) * 100.0) / COALESCE(SUM(ps.period_views), 0)
+                    ELSE 0.0
+                END AS download_rate,
+                COALESCE(SUM(ps.period_views), 0) / GREATEST(1, COUNT(DISTINCT pt.photo_id)) AS avg_views_per_photo
+            FROM photo_tags pt
+            INNER JOIN photos p
+                ON p.user_id = pt.user_id
+               AND p.photo_id = pt.photo_id
+            LEFT JOIN (
+                SELECT
+                    photo_id,
+                    SUM(views_delta) AS period_views,
+                    SUM(downloads_delta) AS period_downloads,
+                    SUM(collections_delta) AS period_collections
+                FROM photo_stats_daily
+                WHERE user_id = :uid_period
+                  AND stat_date BETWEEN :start_period AND :end_period
+                GROUP BY photo_id
+            ) ps ON ps.photo_id = pt.photo_id
+            WHERE ' . implode(' AND ', $whereClauses) . '
+            GROUP BY pt.tag_slug, pt.tag_type
+            HAVING COUNT(DISTINCT pt.photo_id) >= :min_photos
+            ORDER BY ' . $orderExpr . ' ' . $orderDir . ', tag_title ASC
+            LIMIT :limit_rows';
+
+        $stmt = $this->pdo->prepare($sql);
+        foreach ($params as $key => $val) {
+            $stmt->bindValue(':' . $key, $val, is_int($val) ? PDO::PARAM_INT : PDO::PARAM_STR);
+        }
+        $stmt->bindValue(':min_photos', $minPhotos, PDO::PARAM_INT);
+        $stmt->bindValue(':limit_rows', $limit, PDO::PARAM_INT);
+        $stmt->execute();
+
+        $result = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $views = (int) $row['period_views'];
+            $downloads = (int) $row['period_downloads'];
+            $photosCount = (int) $row['photos_count'];
+            $result[] = [
+                'tag_slug' => (string) $row['tag_slug'],
+                'tag_title' => (string) $row['tag_title'],
+                'tag_type' => (string) $row['tag_type'],
+                'photos_count' => $photosCount,
+                'period_views' => $views,
+                'period_downloads' => $downloads,
+                'download_rate' => $this->computeRatePct($downloads, $views),
+                'avg_views_per_photo' => $photosCount > 0 ? round($views / $photosCount, 1) : 0.0,
+                'period_collections' => (int) $row['period_collections'],
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
+     * Returns Unsplash's featured editorial topics alongside how many active
+     * photos the user has in each topic.
+     *
+     * @return array<int, array{
+     *   topic_slug: string,
+     *   title: string,
+     *   description: ?string,
+     *   total_photos: int,
+     *   unsplash_url: ?string,
+     *   fetched_at: string,
+     *   user_photos_count: int
+     * }>
+     */
+    public function getFeaturedTopicsWithCoverage(int $userId): array
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT
+                ft.topic_slug,
+                ft.title,
+                ft.description,
+                ft.total_photos,
+                ft.unsplash_url,
+                ft.fetched_at,
+                COALESCE(cov.user_photos_count, 0) AS user_photos_count
+             FROM featured_topics ft
+             LEFT JOIN (
+                SELECT pt.tag_slug, COUNT(DISTINCT pt.photo_id) AS user_photos_count
+                FROM photo_tags pt
+                INNER JOIN photos p
+                    ON p.user_id = pt.user_id
+                   AND p.photo_id = pt.photo_id
+                WHERE pt.user_id = :user_id
+                  AND pt.tag_type = 'topic'
+                  AND p.is_active = 1
+                GROUP BY pt.tag_slug
+             ) cov ON cov.tag_slug = ft.topic_slug
+             ORDER BY ft.position ASC, ft.title ASC"
+        );
+        $stmt->execute(['user_id' => $userId]);
+
+        $result = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $result[] = [
+                'topic_slug' => (string) $row['topic_slug'],
+                'title' => (string) $row['title'],
+                'description' => $row['description'] !== null ? (string) $row['description'] : null,
+                'total_photos' => (int) $row['total_photos'],
+                'unsplash_url' => $row['unsplash_url'] !== null ? (string) $row['unsplash_url'] : null,
+                'fetched_at' => (string) $row['fetched_at'],
+                'user_photos_count' => (int) $row['user_photos_count'],
+            ];
+        }
+
+        return $result;
     }
 
     /**

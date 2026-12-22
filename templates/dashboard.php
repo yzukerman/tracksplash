@@ -38,6 +38,8 @@ $buildUrl = static function (array $overrides = []) use ($filters): string {
         'sort' => $filters['sort'],
         'dir' => $filters['dir'],
         'q' => $filters['q'],
+        'tag' => $filters['tag'] ?? '',
+        'topic' => $filters['topic'] ?? '',
     ], $overrides);
 
     if (isset($overrides['preset']) && $overrides['preset'] !== 'custom') {
@@ -51,6 +53,12 @@ $buildUrl = static function (array $overrides = []) use ($filters): string {
     }
     if (($params['q'] ?? '') === '') {
         unset($params['q']);
+    }
+    if (($params['tag'] ?? '') === '') {
+        unset($params['tag']);
+    }
+    if (($params['topic'] ?? '') === '') {
+        unset($params['topic']);
     }
 
     $qs = http_build_query($params);
@@ -282,11 +290,17 @@ $range = $summary['range'];
                 <?php endif; ?>
                 <input type="hidden" name="sort" value="<?= $e($filters['sort']) ?>">
                 <input type="hidden" name="dir" value="<?= $e($filters['dir']) ?>">
+                <?php if (!empty($filters['tag'])): ?>
+                    <input type="hidden" name="tag" value="<?= $e((string) $filters['tag']) ?>">
+                <?php endif; ?>
+                <?php if (!empty($filters['topic'])): ?>
+                    <input type="hidden" name="topic" value="<?= $e((string) $filters['topic']) ?>">
+                <?php endif; ?>
                 <input
                     type="search"
                     name="q"
                     value="<?= $e($filters['q']) ?>"
-                    placeholder="Search description or slug…"
+                    placeholder="Search description, slug, or tag…"
                     class="w-full sm:w-56 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none"
                 >
                 <button
@@ -302,6 +316,30 @@ $range = $summary['range'];
                 <?php endif; ?>
             </form>
         </div>
+
+        <?php if (!empty($filters['tag']) || !empty($filters['topic'])): ?>
+            <div class="mt-2.5 pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-xs">
+                <span class="text-slate-500">Filtered by:</span>
+                <?php if (!empty($filters['topic'])): ?>
+                    <a
+                        href="<?= $e($buildUrl(['topic' => ''])) ?>"
+                        class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-950/80 text-emerald-300 border border-emerald-800/60 hover:bg-emerald-900/60 transition"
+                    >
+                        <span>Topic: <?= $e((string) $filters['topic']) ?></span>
+                        <span aria-hidden="true">&times;</span>
+                    </a>
+                <?php endif; ?>
+                <?php if (!empty($filters['tag'])): ?>
+                    <a
+                        href="<?= $e($buildUrl(['tag' => ''])) ?>"
+                        class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 transition"
+                    >
+                        <span>Tag: <?= $e((string) $filters['tag']) ?></span>
+                        <span aria-hidden="true">&times;</span>
+                    </a>
+                <?php endif; ?>
+            </div>
+        <?php endif; ?>
 
         <!-- Custom Date Range Drawer -->
         <form

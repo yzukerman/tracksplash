@@ -123,6 +123,49 @@ final class UnsplashClient
     }
 
     /**
+     * Fetches Unsplash's currently featured editorial topics.
+     *
+     * @return array{
+     *   ok: bool,
+     *   status_code: int,
+     *   topics: array<int, array<string, mixed>>,
+     *   rate_limit_remaining: ?int,
+     *   rate_limited: bool,
+     *   error: ?string
+     * }
+     */
+    public function fetchFeaturedTopics(int $perPage = 10): array
+    {
+        $perPage = max(1, min(30, $perPage));
+        $url = sprintf(
+            '%s/topics?order_by=featured&per_page=%d',
+            self::BASE_URL,
+            $perPage
+        );
+
+        $response = $this->requestJson($url);
+        if (!$response['ok']) {
+            return [
+                'ok' => false,
+                'status_code' => $response['status_code'],
+                'topics' => [],
+                'rate_limit_remaining' => $response['rate_limit_remaining'],
+                'rate_limited' => $response['rate_limited'],
+                'error' => $response['error'],
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'status_code' => $response['status_code'],
+            'topics' => $response['data'],
+            'rate_limit_remaining' => $response['rate_limit_remaining'],
+            'rate_limited' => false,
+            'error' => null,
+        ];
+    }
+
+    /**
      * Executes a GET request against the Unsplash API and decodes its JSON body.
      *
      * @return array{

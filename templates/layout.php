@@ -93,6 +93,7 @@ if (is_array($syncHealth ?? null)) {
                     <nav class="hidden md:flex items-center gap-1" aria-label="Primary">
                         <a href="/" class="<?= $navClass('/') ?>">Dashboard</a>
                         <a href="/cohorts" class="<?= $navClass('/cohorts') ?>">New Releases</a>
+                        <a href="/topics" class="<?= $navClass('/topics') ?>">Topics &amp; Tags</a>
                         <a href="/sync-log" class="<?= $navClass('/sync-log') ?>">Sync Log</a>
                         <?php if (($currentUser['role'] ?? '') === 'admin'): ?>
                             <a href="/admin/users" class="<?= $navClass('/admin/users') ?>">Admin Users</a>
@@ -135,6 +136,7 @@ if (is_array($syncHealth ?? null)) {
             <nav class="flex md:hidden items-center gap-1 pb-2.5 overflow-x-auto" aria-label="Mobile navigation">
                 <a href="/" class="<?= $navClass('/') ?> shrink-0">Dashboard</a>
                 <a href="/cohorts" class="<?= $navClass('/cohorts') ?> shrink-0">New Releases</a>
+                <a href="/topics" class="<?= $navClass('/topics') ?> shrink-0">Topics &amp; Tags</a>
                 <a href="/sync-log" class="<?= $navClass('/sync-log') ?> shrink-0">Sync Log</a>
                 <?php if (($currentUser['role'] ?? '') === 'admin'): ?>
                     <a href="/admin/users" class="<?= $navClass('/admin/users') ?> shrink-0">Admin Users</a>
