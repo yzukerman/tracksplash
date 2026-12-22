@@ -42,14 +42,107 @@ final class UnsplashClient
             $page
         );
 
+        $response = $this->requestJson($url);
+        if (!$response['ok']) {
+            return [
+                'ok' => false,
+                'status_code' => $response['status_code'],
+                'photos' => [],
+                'has_more' => false,
+                'rate_limit_remaining' => $response['rate_limit_remaining'],
+                'rate_limited' => $response['rate_limited'],
+                'error' => $response['error'],
+            ];
+        }
+
+        $decoded = $response['data'];
+
+        return [
+            'ok' => true,
+            'status_code' => $response['status_code'],
+            'photos' => $decoded,
+            'has_more' => count($decoded) === self::PER_PAGE,
+            'rate_limit_remaining' => $response['rate_limit_remaining'],
+            'rate_limited' => false,
+            'error' => null,
+        ];
+    }
+
+    /**
+     * Fetches a single photo's full payload (including related_collections.total).
+     *
+     * @return array{
+     *   ok: bool,
+     *   status_code: int,
+     *   photo: ?array<string, mixed>,
+     *   related_collections_total: ?int,
+     *   rate_limit_remaining: ?int,
+     *   rate_limited: bool,
+     *   error: ?string
+     * }
+     */
+    public function fetchPhotoDetail(string $photoId): array
+    {
+        $url = sprintf(
+            '%s/photos/%s',
+            self::BASE_URL,
+            rawurlencode($photoId)
+        );
+
+        $response = $this->requestJson($url);
+        if (!$response['ok']) {
+            return [
+                'ok' => false,
+                'status_code' => $response['status_code'],
+                'photo' => null,
+                'related_collections_total' => null,
+                'rate_limit_remaining' => $response['rate_limit_remaining'],
+                'rate_limited' => $response['rate_limited'],
+                'error' => $response['error'],
+            ];
+        }
+
+        $photo = $response['data'];
+        $relatedTotal = null;
+        if (
+            isset($photo['related_collections']['total'])
+            && is_numeric($photo['related_collections']['total'])
+        ) {
+            $relatedTotal = max(0, (int) $photo['related_collections']['total']);
+        }
+
+        return [
+            'ok' => true,
+            'status_code' => $response['status_code'],
+            'photo' => $photo,
+            'related_collections_total' => $relatedTotal,
+            'rate_limit_remaining' => $response['rate_limit_remaining'],
+            'rate_limited' => false,
+            'error' => null,
+        ];
+    }
+
+    /**
+     * Executes a GET request against the Unsplash API and decodes its JSON body.
+     *
+     * @return array{
+     *   ok: bool,
+     *   status_code: int,
+     *   data: array<mixed>,
+     *   rate_limit_remaining: ?int,
+     *   rate_limited: bool,
+     *   error: ?string
+     * }
+     */
+    private function requestJson(string $url): array
+    {
         $headers = [];
         $ch = curl_init($url);
         if ($ch === false) {
             return [
                 'ok' => false,
                 'status_code' => 0,
-                'photos' => [],
-                'has_more' => false,
+                'data' => [],
                 'rate_limit_remaining' => null,
                 'rate_limited' => false,
                 'error' => 'Failed to initialize cURL handle.',
@@ -88,20 +181,18 @@ final class UnsplashClient
             return [
                 'ok' => false,
                 'status_code' => $statusCode,
-                'photos' => [],
-                'has_more' => false,
+                'data' => [],
                 'rate_limit_remaining' => $rateRemaining,
                 'rate_limited' => false,
                 'error' => 'cURL error: ' . $curlError,
             ];
         }
 
-        if ($statusCode === 429 || $statusCode === 403 && $rateRemaining === 0) {
+        if ($statusCode === 429 || ($statusCode === 403 && $rateRemaining === 0)) {
             return [
                 'ok' => false,
                 'status_code' => $statusCode,
-                'photos' => [],
-                'has_more' => false,
+                'data' => [],
                 'rate_limit_remaining' => $rateRemaining ?? 0,
                 'rate_limited' => true,
                 'error' => "Unsplash API rate limit reached (HTTP {$statusCode}).",
@@ -112,8 +203,7 @@ final class UnsplashClient
             return [
                 'ok' => false,
                 'status_code' => $statusCode,
-                'photos' => [],
-                'has_more' => false,
+                'data' => [],
                 'rate_limit_remaining' => $rateRemaining,
                 'rate_limited' => false,
                 'error' => "Unsplash API returned HTTP {$statusCode}: " . substr((string) $body, 0, 300),
@@ -125,8 +215,7 @@ final class UnsplashClient
             return [
                 'ok' => false,
                 'status_code' => $statusCode,
-                'photos' => [],
-                'has_more' => false,
+                'data' => [],
                 'rate_limit_remaining' => $rateRemaining,
                 'rate_limited' => false,
                 'error' => 'Invalid JSON response from Unsplash API.',
@@ -136,8 +225,7 @@ final class UnsplashClient
         return [
             'ok' => true,
             'status_code' => $statusCode,
-            'photos' => $decoded,
-            'has_more' => count($decoded) === self::PER_PAGE,
+            'data' => $decoded,
             'rate_limit_remaining' => $rateRemaining,
             'rate_limited' => false,
             'error' => null,

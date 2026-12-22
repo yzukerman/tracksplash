@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS photos (
     unsplash_url VARCHAR(512) NOT NULL,
     uploaded_at DATETIME NOT NULL,                -- Unsplash created_at (UTC)
     first_seen_at DATETIME NOT NULL,
+    collections_synced_at DATETIME NULL,          -- Last GET /photos/{id} collection sync (UTC)
     is_active TINYINT(1) NOT NULL DEFAULT 1,
     PRIMARY KEY (user_id, photo_id),
     INDEX idx_user_uploaded (user_id, uploaded_at),
@@ -59,6 +60,8 @@ CREATE TABLE IF NOT EXISTS photo_stats_daily (
     likes_total INT UNSIGNED NOT NULL,
     views_delta INT NOT NULL DEFAULT 0,           -- Precomputed: today - previous snapshot
     downloads_delta INT NOT NULL DEFAULT 0,
+    collections_total INT UNSIGNED NULL DEFAULT NULL,
+    collections_delta INT NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, photo_id, stat_date),
     INDEX idx_user_stat_date (user_id, stat_date),
     CONSTRAINT fk_stats_photo

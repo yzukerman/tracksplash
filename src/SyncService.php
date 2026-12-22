@@ -98,6 +98,10 @@ final class SyncService
                 $page++;
             }
 
+            if ($status === 'success' && ($rateLimitRemaining === null || $rateLimitRemaining >= self::MIN_RATE_LIMIT_REMAINING)) {
+                $this->syncCollectionCounts($userId, $statDate, $now, $rateLimitRemaining, $apiCallsMade);
+            }
+
             if ($status !== 'error') {
                 $updateUser = $this->pdo->prepare('UPDATE users SET last_synced_at = :ran_at WHERE id = :user_id');
                 $updateUser->execute([
@@ -296,6 +300,144 @@ final class SyncService
             'rate_limit_remaining' => $rateLimitRemaining,
             'status' => $status,
             'error_message' => $errorMessage,
+        ]);
+    }
+
+    /**
+     * Rotates through active photos to refresh related_collections.total while
+     * respecting the Unsplash API rate-limit buffer.
+     */
+    private function syncCollectionCounts(
+        int $userId,
+        string $statDate,
+        DateTimeImmutable $nowUtc,
+        ?int &$rateLimitRemaining,
+        int &$apiCallsMade
+    ): int {
+        $candidates = $this->getCollectionSyncCandidates($userId, $statDate);
+        $synced = 0;
+
+        foreach ($candidates as $photoId) {
+            if ($rateLimitRemaining !== null && $rateLimitRemaining < self::MIN_RATE_LIMIT_REMAINING) {
+                break;
+            }
+
+            $detail = $this->client->fetchPhotoDetail($photoId);
+            $apiCallsMade++;
+
+            if ($detail['rate_limit_remaining'] !== null) {
+                $rateLimitRemaining = $detail['rate_limit_remaining'];
+            }
+
+            if (!$detail['ok']) {
+                if ($detail['rate_limited']) {
+                    break;
+                }
+                continue;
+            }
+
+            if ($detail['related_collections_total'] !== null) {
+                $this->upsertPhotoCollectionCount(
+                    $userId,
+                    $photoId,
+                    $statDate,
+                    $nowUtc,
+                    $detail['related_collections_total']
+                );
+                $synced++;
+            }
+        }
+
+        return $synced;
+    }
+
+    /**
+     * Returns active photo IDs needing a collection membership check for $statDate,
+     * prioritizing never-synced photos first and oldest-synced photos next.
+     *
+     * @return array<int, string>
+     */
+    private function getCollectionSyncCandidates(int $userId, string $statDate): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT photo_id
+             FROM photos
+             WHERE user_id = :user_id
+               AND is_active = 1
+               AND (collections_synced_at IS NULL OR DATE(collections_synced_at) < :stat_date)
+             ORDER BY collections_synced_at IS NULL DESC, collections_synced_at ASC, uploaded_at DESC'
+        );
+        $stmt->execute([
+            'user_id' => $userId,
+            'stat_date' => $statDate,
+        ]);
+
+        $rows = $stmt->fetchAll();
+        $ids = [];
+        foreach ($rows as $row) {
+            $ids[] = (string) $row['photo_id'];
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Persists a photo's collection count and signed daily delta for $statDate.
+     */
+    private function upsertPhotoCollectionCount(
+        int $userId,
+        string $photoId,
+        string $statDate,
+        DateTimeImmutable $nowUtc,
+        int $collectionsTotal
+    ): void {
+        $prevStmt = $this->pdo->prepare(
+            'SELECT collections_total
+             FROM photo_stats_daily
+             WHERE user_id = :user_id
+               AND photo_id = :photo_id
+               AND stat_date < :stat_date
+               AND collections_total IS NOT NULL
+             ORDER BY stat_date DESC
+             LIMIT 1'
+        );
+        $prevStmt->execute([
+            'user_id' => $userId,
+            'photo_id' => $photoId,
+            'stat_date' => $statDate,
+        ]);
+        $prev = $prevStmt->fetch();
+
+        $collectionsDelta = $prev !== false
+            ? ($collectionsTotal - (int) $prev['collections_total'])
+            : 0;
+
+        $updateStat = $this->pdo->prepare(
+            'UPDATE photo_stats_daily
+             SET collections_total = :collections_total,
+                 collections_delta = :collections_delta
+             WHERE user_id = :user_id
+               AND photo_id = :photo_id
+               AND stat_date = :stat_date'
+        );
+        $updateStat->execute([
+            'collections_total' => $collectionsTotal,
+            'collections_delta' => $collectionsDelta,
+            'user_id' => $userId,
+            'photo_id' => $photoId,
+            'stat_date' => $statDate,
+        ]);
+
+        $updatePhoto = $this->pdo->prepare(
+            'UPDATE photos
+             SET collections_synced_at = :synced_at
+             WHERE user_id = :user_id
+               AND photo_id = :photo_id'
+        );
+        $updatePhoto->execute([
+            'synced_at' => $nowUtc->format('Y-m-d H:i:s'),
+            'user_id' => $userId,
+            'photo_id' => $photoId,
         ]);
     }
 }
