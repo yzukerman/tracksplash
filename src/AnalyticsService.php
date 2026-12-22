@@ -38,6 +38,8 @@ final class AnalyticsService
         'lifetime_views' => 'lifetime_views',
         'lifetime_downloads' => 'lifetime_downloads',
         'likes_total' => 'likes_total',
+        'collections_total' => 'collections_total',
+        'period_collections' => 'period_collections',
         'uploaded_at' => 'p.uploaded_at',
     ];
 
@@ -306,6 +308,8 @@ final class AnalyticsService
             'uid_span' => $userId,
             'uid_latest_max' => $userId,
             'uid_latest_row' => $userId,
+            'uid_coll_max' => $userId,
+            'uid_coll_row' => $userId,
             'uid_photos' => $userId,
         ];
 
@@ -347,6 +351,7 @@ final class AnalyticsService
                 COALESCE(ps.tracked_days, 0) AS tracked_days,
                 COALESCE(ps.period_views, 0) AS period_views,
                 COALESCE(ps.period_downloads, 0) AS period_downloads,
+                COALESCE(ps.period_collections, 0) AS period_collections,
                 CASE
                     WHEN COALESCE(ps.period_views, 0) > 0
                         THEN (COALESCE(ps.period_downloads, 0) * 100.0) / COALESCE(ps.period_views, 0)
@@ -359,13 +364,15 @@ final class AnalyticsService
                 END AS daily_velocity,
                 COALESCE(lt.views_total, 0) AS lifetime_views,
                 COALESCE(lt.downloads_total, 0) AS lifetime_downloads,
-                COALESCE(lt.likes_total, 0) AS likes_total
+                COALESCE(lt.likes_total, 0) AS likes_total,
+                lc.collections_total AS collections_total
             FROM photos p
             LEFT JOIN (
                 SELECT
                     photo_id,
                     SUM(views_delta) AS period_views,
                     SUM(downloads_delta) AS period_downloads,
+                    SUM(collections_delta) AS period_collections,
                     COUNT(*) AS tracked_days,
                     MIN(stat_date) AS first_in_period,
                     MAX(stat_date) AS last_in_period
@@ -399,6 +406,22 @@ final class AnalyticsService
                    AND latest.max_stat_date = s1.stat_date
                 WHERE s1.user_id = :uid_latest_row
             ) lt ON lt.photo_id = p.photo_id
+            LEFT JOIN (
+                SELECT
+                    s1.photo_id,
+                    s1.collections_total
+                FROM photo_stats_daily s1
+                INNER JOIN (
+                    SELECT photo_id, MAX(stat_date) AS max_coll_date
+                    FROM photo_stats_daily
+                    WHERE user_id = :uid_coll_max
+                      AND collections_total IS NOT NULL
+                    GROUP BY photo_id
+                ) latest_c
+                    ON latest_c.photo_id = s1.photo_id
+                   AND latest_c.max_coll_date = s1.stat_date
+                WHERE s1.user_id = :uid_coll_row
+            ) lc ON lc.photo_id = p.photo_id
             WHERE ' . implode(' AND ', $whereClauses) . '
             ORDER BY ' . $orderExpr . ' ' . $orderDir . ', p.uploaded_at DESC, p.photo_id ASC';
 
@@ -436,11 +459,13 @@ final class AnalyticsService
                 'tracked_days' => (int) $row['tracked_days'],
                 'period_views' => $periodViews,
                 'period_downloads' => $periodDownloads,
+                'period_collections' => (int) $row['period_collections'],
                 'download_rate' => $this->computeRatePct($periodDownloads, $periodViews),
                 'daily_velocity' => $activeDays > 0 ? round($periodViews / $activeDays, 2) : 0.0,
                 'lifetime_views' => (int) $row['lifetime_views'],
                 'lifetime_downloads' => (int) $row['lifetime_downloads'],
                 'likes_total' => (int) $row['likes_total'],
+                'collections_total' => $row['collections_total'] !== null ? (int) $row['collections_total'] : null,
             ];
         }
 
@@ -792,6 +817,24 @@ final class AnalyticsService
             'likes_total' => 0,
         ];
 
+        $latestCollStmt = $this->pdo->prepare(
+            'SELECT collections_total
+             FROM photo_stats_daily
+             WHERE user_id = :user_id
+               AND photo_id = :photo_id
+               AND collections_total IS NOT NULL
+             ORDER BY stat_date DESC
+             LIMIT 1'
+        );
+        $latestCollStmt->execute([
+            'user_id' => $userId,
+            'photo_id' => $photoId,
+        ]);
+        $latestCollRow = $latestCollStmt->fetch();
+        $lifetimeCollections = ($latestCollRow !== false && $latestCollRow['collections_total'] !== null)
+            ? (int) $latestCollRow['collections_total']
+            : null;
+
         $spanStmt = $this->pdo->prepare(
             'SELECT MIN(stat_date) AS first_stat_date, MAX(stat_date) AS last_stat_date
              FROM photo_stats_daily
@@ -818,7 +861,7 @@ final class AnalyticsService
             }
         }
 
-        $sql = 'SELECT stat_date, views_delta, downloads_delta, views_total, downloads_total, likes_total
+        $sql = 'SELECT stat_date, views_delta, downloads_delta, collections_delta, views_total, downloads_total, likes_total, collections_total
                 FROM photo_stats_daily
                 WHERE user_id = :user_id AND photo_id = :photo_id';
         $params = [
@@ -841,25 +884,32 @@ final class AnalyticsService
         $dates = [];
         $viewsDelta = [];
         $downloadsDelta = [];
+        $collectionsDelta = [];
         $viewsTotal = [];
         $downloadsTotal = [];
         $likesTotal = [];
+        $collectionsTotal = [];
         $periodViews = 0;
         $periodDownloads = 0;
+        $periodCollections = 0;
 
         foreach ($rows as $row) {
             $vDelta = (int) $row['views_delta'];
             $dDelta = (int) $row['downloads_delta'];
+            $cDelta = (int) $row['collections_delta'];
 
             $dates[] = (string) $row['stat_date'];
             $viewsDelta[] = $vDelta;
             $downloadsDelta[] = $dDelta;
+            $collectionsDelta[] = $cDelta;
             $viewsTotal[] = (int) $row['views_total'];
             $downloadsTotal[] = (int) $row['downloads_total'];
             $likesTotal[] = (int) $row['likes_total'];
+            $collectionsTotal[] = $row['collections_total'] !== null ? (int) $row['collections_total'] : null;
 
             $periodViews += $vDelta;
             $periodDownloads += $dDelta;
+            $periodCollections += $cDelta;
         }
 
         $uploadedDate = $this->parseDateOrNull(substr((string) $photo['uploaded_at'], 0, 10)) ?? $todayDate;
@@ -899,20 +949,24 @@ final class AnalyticsService
             'summary' => [
                 'period_views' => $periodViews,
                 'period_downloads' => $periodDownloads,
+                'period_collections' => $periodCollections,
                 'period_download_rate' => $this->computeRatePct($periodDownloads, $periodViews),
                 'daily_velocity' => $activeDays > 0 ? round($periodViews / $activeDays, 2) : 0.0,
                 'active_days' => $activeDays,
                 'lifetime_views' => $lifetimeViews,
                 'lifetime_downloads' => $lifetimeDownloads,
                 'lifetime_likes' => $lifetimeLikes,
+                'lifetime_collections' => $lifetimeCollections,
                 'lifetime_download_rate' => $this->computeRatePct($lifetimeDownloads, $lifetimeViews),
             ],
             'dates' => $dates,
             'views_delta' => $viewsDelta,
             'downloads_delta' => $downloadsDelta,
+            'collections_delta' => $collectionsDelta,
             'views_total' => $viewsTotal,
             'downloads_total' => $downloadsTotal,
             'likes_total' => $likesTotal,
+            'collections_total' => $collectionsTotal,
         ];
     }
 

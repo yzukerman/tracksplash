@@ -51,16 +51,20 @@
         let currentMode = 'daily'; // 'daily' | 'cumulative'
         let cachedData = null;
         let trendChart = null;
+        let collectionsChart = null;
         let cohortChart = null;
 
         const trendCanvas = document.getElementById('photo-trend-canvas');
         const trendEmpty = document.getElementById('photo-trend-empty');
         const trendLoading = document.getElementById('photo-trend-loading');
+        const collectionsSection = document.getElementById('collections-trend-section');
+        const collectionsCanvas = document.getElementById('collections-trend-canvas');
 
         const metricPeriodViews = document.getElementById('metric-period-views');
         const metricPeriodDownloads = document.getElementById('metric-period-downloads');
         const metricPeriodRate = document.getElementById('metric-period-rate');
         const metricDailyVelocity = document.getElementById('metric-daily-velocity');
+        const metricPeriodCollections = document.getElementById('metric-period-collections');
         const metricWindowLabel = document.getElementById('metric-window-label');
 
         const windowLabels = {
@@ -267,9 +271,129 @@
             if (metricDailyVelocity) {
                 metricDailyVelocity.textContent = formatVelocity(data.summary.daily_velocity) + ' / day';
             }
+            if (metricPeriodCollections) {
+                const pColl = Number(data.summary.period_collections) || 0;
+                metricPeriodCollections.textContent = (pColl > 0 ? '+' : '') + formatNumber(pColl);
+                metricPeriodCollections.classList.remove('text-emerald-300', 'text-rose-300', 'text-white');
+                metricPeriodCollections.classList.add(
+                    pColl > 0 ? 'text-emerald-300' : (pColl < 0 ? 'text-rose-300' : 'text-white')
+                );
+            }
             if (metricWindowLabel) {
                 metricWindowLabel.textContent = windowLabels[data.window] || 'Selected Window';
             }
+        }
+
+        function renderCollectionsChart(data) {
+            if (!collectionsSection || !collectionsCanvas) {
+                return;
+            }
+
+            const dates = Array.isArray(data.dates) ? data.dates : [];
+            const totals = Array.isArray(data.collections_total) ? data.collections_total : [];
+            const deltas = Array.isArray(data.collections_delta) ? data.collections_delta : [];
+            const hasCollections = totals.some(function (v) { return v !== null; });
+
+            if (dates.length === 0 || !hasCollections) {
+                if (collectionsChart) {
+                    collectionsChart.destroy();
+                    collectionsChart = null;
+                }
+                collectionsSection.classList.add('hidden');
+                return;
+            }
+
+            collectionsSection.classList.remove('hidden');
+            const isDaily = currentMode === 'daily';
+
+            if (collectionsChart) {
+                collectionsChart.destroy();
+            }
+
+            const dataset = isDaily
+                ? {
+                    type: 'bar',
+                    label: 'Daily Net Collections',
+                    data: deltas,
+                    backgroundColor: deltas.map(function (v) {
+                        return v < 0 ? 'rgba(251, 113, 133, 0.6)' : 'rgba(167, 139, 250, 0.65)';
+                    }),
+                    borderColor: deltas.map(function (v) {
+                        return v < 0 ? 'rgba(251, 113, 133, 0.95)' : 'rgba(167, 139, 250, 0.95)';
+                    }),
+                    borderWidth: 1,
+                    borderRadius: 4
+                }
+                : {
+                    type: 'line',
+                    label: 'Total Collections',
+                    data: totals,
+                    borderColor: '#a78bfa',
+                    backgroundColor: 'rgba(167, 139, 250, 0.14)',
+                    fill: true,
+                    borderWidth: 2.5,
+                    pointRadius: dates.length > 45 ? 1.5 : 3,
+                    spanGaps: true,
+                    tension: 0.2
+                };
+
+            collectionsChart = new Chart(collectionsCanvas, {
+                data: {
+                    labels: dates,
+                    datasets: [dataset]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    interaction: {
+                        mode: 'index',
+                        intersect: false
+                    },
+                    plugins: {
+                        legend: {
+                            labels: {
+                                color: '#cbd5e1',
+                                boxWidth: 12,
+                                usePointStyle: true
+                            }
+                        },
+                        tooltip: {
+                            backgroundColor: '#0f172a',
+                            borderColor: '#334155',
+                            borderWidth: 1,
+                            titleColor: '#f8fafc',
+                            bodyColor: '#cbd5e1',
+                            padding: 10
+                        }
+                    },
+                    scales: {
+                        x: {
+                            ticks: {
+                                color: '#94a3b8',
+                                maxTicksLimit: 10
+                            },
+                            grid: {
+                                color: 'rgba(51, 65, 85, 0.35)'
+                            }
+                        },
+                        y: {
+                            beginAtZero: !isDaily,
+                            ticks: {
+                                color: '#a78bfa',
+                                precision: 0
+                            },
+                            grid: {
+                                color: 'rgba(51, 65, 85, 0.35)'
+                            },
+                            title: {
+                                display: true,
+                                text: isDaily ? 'Net Change' : 'Collections',
+                                color: '#a78bfa'
+                            }
+                        }
+                    }
+                }
+            });
         }
 
         function loadTrend(days) {
@@ -291,6 +415,7 @@
                     cachedData = data;
                     updateSummaryCards(data);
                     renderTrendChart(data);
+                    renderCollectionsChart(data);
                 })
                 .catch(function () {
                     if (trendEmpty) {
@@ -439,6 +564,7 @@
                 updateActiveButtons();
                 if (cachedData) {
                     renderTrendChart(cachedData);
+                    renderCollectionsChart(cachedData);
                 }
             });
         });
