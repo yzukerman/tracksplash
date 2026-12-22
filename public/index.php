@@ -8,12 +8,17 @@ require_once __DIR__ . '/../src/AuthService.php';
 require_once __DIR__ . '/../src/AdminUserService.php';
 require_once __DIR__ . '/../src/AnalyticsService.php';
 require_once __DIR__ . '/../src/Mailer.php';
+require_once __DIR__ . '/../src/UnsplashClient.php';
+require_once __DIR__ . '/../src/SyncService.php';
 
 use Tracksplash\AdminUserService;
 use Tracksplash\AnalyticsService;
 use Tracksplash\AuthService;
+use Tracksplash\Crypto;
 use Tracksplash\Database;
 use Tracksplash\Mailer;
+use Tracksplash\SyncService;
+use Tracksplash\UnsplashClient;
 
 $configPath = __DIR__ . '/../config/config.php';
 if (!is_file($configPath)) {
@@ -737,6 +742,8 @@ if ($path === '/sync-log' && $method === 'GET') {
 
     $syncHealth = $analytics->getSyncHealth($userId);
     $logs = $analytics->getSyncLogs($userId, $limit);
+    $syncFlash = $_SESSION['sync_flash'] ?? null;
+    unset($_SESSION['sync_flash']);
     $csrfToken = $auth->getCsrfToken();
 
     ob_start();
@@ -745,6 +752,104 @@ if ($path === '/sync-log' && $method === 'GET') {
 
     $render('Sync Log — Tracksplash', $content, $currentUser, $csrfToken, '/sync-log', $syncHealth);
     exit;
+}
+
+if ($path === '/sync-log/run' && $method === 'POST') {
+    $currentUser = $auth->requireAdmin();
+    if (!$auth->verifyCsrfToken($_POST['csrf_token'] ?? null)) {
+        http_response_code(403);
+        exit('Invalid CSRF token.');
+    }
+
+    $userId = (int) $currentUser['id'];
+    $username = trim((string) ($currentUser['unsplash_username'] ?? ''));
+
+    if ($username === '') {
+        $_SESSION['sync_flash'] = [
+            'type' => 'error',
+            'message' => 'No Unsplash username is configured on your account.',
+        ];
+        $redirect('/sync-log');
+    }
+
+    $keyStmt = $pdo->prepare('SELECT unsplash_access_key_enc FROM users WHERE id = :id LIMIT 1');
+    $keyStmt->execute(['id' => $userId]);
+    $keyRow = $keyStmt->fetch();
+    $encryptedKey = is_array($keyRow) ? ($keyRow['unsplash_access_key_enc'] ?? null) : null;
+
+    $appKey = (string) ($config['app_key'] ?? '');
+    $globalAccessKey = (string) ($config['unsplash']['access_key'] ?? '');
+    $hasGlobalKey = $globalAccessKey !== '' && $globalAccessKey !== 'YOUR_UNSPLASH_ACCESS_KEY';
+
+    $userAccessKey = null;
+    try {
+        if (is_string($encryptedKey) && $encryptedKey !== '') {
+            $userAccessKey = Crypto::decrypt($encryptedKey, $appKey);
+        } elseif ($hasGlobalKey) {
+            $userAccessKey = $globalAccessKey;
+        }
+    } catch (Throwable $e) {
+        $_SESSION['sync_flash'] = [
+            'type' => 'error',
+            'message' => 'Failed to decrypt Unsplash Access Key: ' . $e->getMessage(),
+        ];
+        $redirect('/sync-log');
+    }
+
+    if ($userAccessKey === null) {
+        $_SESSION['sync_flash'] = [
+            'type' => 'error',
+            'message' => 'No Unsplash Access Key is configured.',
+        ];
+        $redirect('/sync-log');
+    }
+
+    $cronDir = realpath(dirname(__DIR__) . '/cron') ?: (dirname(__DIR__) . '/cron');
+    $lockPath = sys_get_temp_dir() . '/tracksplash_sync_' . md5($cronDir) . '.lock';
+    $lockHandle = fopen($lockPath, 'c+');
+    if ($lockHandle === false || !flock($lockHandle, LOCK_EX | LOCK_NB)) {
+        if (is_resource($lockHandle)) {
+            fclose($lockHandle);
+        }
+        $_SESSION['sync_flash'] = [
+            'type' => 'error',
+            'message' => 'Another sync process is already running; please try again in a moment.',
+        ];
+        $redirect('/sync-log');
+    }
+
+    try {
+        @set_time_limit(120);
+        $syncService = new SyncService($pdo, new UnsplashClient($userAccessKey));
+        $result = $syncService->syncUser($userId, $username);
+
+        $remainingStr = $result['rate_limit_remaining'] !== null
+            ? (string) $result['rate_limit_remaining']
+            : 'unknown';
+
+        if ($result['status'] === 'error') {
+            $_SESSION['sync_flash'] = [
+                'type' => 'error',
+                'message' => 'Sync failed: ' . ($result['error_message'] ?? 'Unknown error'),
+            ];
+        } else {
+            $_SESSION['sync_flash'] = [
+                'type' => $result['status'] === 'partial' ? 'warning' : 'success',
+                'message' => sprintf(
+                    'Sync %s: %d photos synced using %d API calls (rate limit remaining: %s).',
+                    $result['status'],
+                    $result['photos_synced'],
+                    $result['api_calls_made'],
+                    $remainingStr
+                ),
+            ];
+        }
+    } finally {
+        flock($lockHandle, LOCK_UN);
+        fclose($lockHandle);
+    }
+
+    $redirect('/sync-log');
 }
 
 // -------------------------------------------------------------------------

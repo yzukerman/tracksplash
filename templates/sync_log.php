@@ -9,6 +9,8 @@ declare(strict_types=1);
  * @var array<int, array<string, mixed>> $logs
  * @var int $limit
  * @var array<string, mixed> $currentUser
+ * @var string|null $csrfToken
+ * @var array{type: string, message: string}|null $syncFlash
  */
 $e = static fn (?string $val): string => htmlspecialchars((string) $val, ENT_QUOTES, 'UTF-8');
 
@@ -39,16 +41,43 @@ $infoIcon = static function (string $text) use ($e): string {
             </p>
         </div>
 
-        <div class="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-1 text-xs">
-            <span class="text-slate-500 px-2">Show</span>
-            <?php foreach ([30, 100] as $opt): ?>
-                <a
-                    href="/sync-log?limit=<?= $opt ?>"
-                    class="px-2.5 py-1 rounded-md font-medium transition <?= $limit === $opt ? 'bg-slate-200 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white' ?>"
-                >Last <?= $opt ?></a>
-            <?php endforeach; ?>
+        <div class="flex flex-wrap items-center gap-3">
+            <?php if (($currentUser['role'] ?? '') === 'admin'): ?>
+                <form method="POST" action="/sync-log/run" class="inline">
+                    <input type="hidden" name="csrf_token" value="<?= $e((string) ($csrfToken ?? '')) ?>">
+                    <button
+                        type="submit"
+                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold transition"
+                    >
+                        Sync Now
+                    </button>
+                </form>
+            <?php endif; ?>
+
+            <div class="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-1 text-xs">
+                <span class="text-slate-500 px-2">Show</span>
+                <?php foreach ([30, 100] as $opt): ?>
+                    <a
+                        href="/sync-log?limit=<?= $opt ?>"
+                        class="px-2.5 py-1 rounded-md font-medium transition <?= $limit === $opt ? 'bg-slate-200 text-slate-950 font-semibold' : 'text-slate-300 hover:text-white' ?>"
+                    >Last <?= $opt ?></a>
+                <?php endforeach; ?>
+            </div>
         </div>
     </div>
+
+    <?php if (is_array($syncFlash ?? null) && !empty($syncFlash['message'])): ?>
+        <?php
+        $flashClasses = match ($syncFlash['type'] ?? '') {
+            'success' => 'border-emerald-800/70 bg-emerald-950/50 text-emerald-200',
+            'warning' => 'border-amber-800/70 bg-amber-950/50 text-amber-200',
+            default => 'border-red-800/80 bg-red-950/60 text-red-200',
+        };
+        ?>
+        <div class="rounded-xl border px-4 py-3 text-sm <?= $flashClasses ?>">
+            <?= $e((string) $syncFlash['message']) ?>
+        </div>
+    <?php endif; ?>
 
     <!-- Health Summary Strip -->
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
