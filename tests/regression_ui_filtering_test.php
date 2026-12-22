@@ -313,6 +313,7 @@ try {
 
     $indexSrc = (string) file_get_contents(__DIR__ . '/../public/index.php');
     $assertTrue(str_contains($indexSrc, "\$path === '/sync-log/run' && \$method === 'POST'"), 'POST /sync-log/run route exists');
+    $assertTrue(!str_contains($indexSrc, '$redirect('), 'public/index.php does not call undefined $redirect()');
 
     // Regression F: Dashboard hides Collections column when all values are null, shows it when populated
     $assertTrue(str_contains($dashHtml, 'sort=collections_total'), 'Dashboard shows Collections column when collections_total is present');
