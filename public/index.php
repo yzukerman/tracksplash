@@ -774,7 +774,8 @@ if ($path === '/sync-log/run' && $method === 'POST') {
             'type' => 'error',
             'message' => 'No Unsplash username is configured on your account.',
         ];
-        $redirect('/sync-log');
+        header('Location: /sync-log');
+        exit;
     }
 
     $keyStmt = $pdo->prepare('SELECT unsplash_access_key_enc FROM users WHERE id = :id LIMIT 1');
@@ -798,7 +799,8 @@ if ($path === '/sync-log/run' && $method === 'POST') {
             'type' => 'error',
             'message' => 'Failed to decrypt Unsplash Access Key: ' . $e->getMessage(),
         ];
-        $redirect('/sync-log');
+        header('Location: /sync-log');
+        exit;
     }
 
     if ($userAccessKey === null) {
@@ -806,7 +808,8 @@ if ($path === '/sync-log/run' && $method === 'POST') {
             'type' => 'error',
             'message' => 'No Unsplash Access Key is configured.',
         ];
-        $redirect('/sync-log');
+        header('Location: /sync-log');
+        exit;
     }
 
     $cronDir = realpath(dirname(__DIR__) . '/cron') ?: (dirname(__DIR__) . '/cron');
@@ -820,7 +823,8 @@ if ($path === '/sync-log/run' && $method === 'POST') {
             'type' => 'error',
             'message' => 'Another sync process is already running; please try again in a moment.',
         ];
-        $redirect('/sync-log');
+        header('Location: /sync-log');
+        exit;
     }
 
     try {
@@ -872,7 +876,8 @@ if ($path === '/sync-log/run' && $method === 'POST') {
         fclose($lockHandle);
     }
 
-    $redirect('/sync-log');
+    header('Location: /sync-log');
+    exit;
 }
 
 // -------------------------------------------------------------------------
