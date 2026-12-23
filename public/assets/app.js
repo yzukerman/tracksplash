@@ -1129,17 +1129,23 @@
         window.addEventListener('resize', hideTip, { passive: true });
     }
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', function () {
-            initTooltips();
+    function initAll() {
+        initTooltips();
+        initCustomRangeCalendar();
+        if (typeof Chart !== 'undefined') {
             initPhotoDetailCharts();
             initPortfolioCharts();
-            initCustomRangeCalendar();
-        });
+        } else {
+            window.addEventListener('load', function () {
+                initPhotoDetailCharts();
+                initPortfolioCharts();
+            }, { once: true });
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initAll);
     } else {
-        initTooltips();
-        initPhotoDetailCharts();
-        initPortfolioCharts();
-        initCustomRangeCalendar();
+        initAll();
     }
 })();

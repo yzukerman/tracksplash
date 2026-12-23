@@ -1254,7 +1254,7 @@ final class AnalyticsService
             $driverSql .= ' AND s.stat_date >= :start_date';
             $driverParams['start_date'] = $startDateStr;
         }
-        $driverSql .= ' GROUP BY p.photo_id, p.slug, p.description, p.thumb_url
+        $driverSql .= ' GROUP BY p.photo_id, p.slug, p.description, p.thumb_url, p.uploaded_at
                         ORDER BY period_views DESC, p.uploaded_at DESC
                         LIMIT 5';
 
