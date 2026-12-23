@@ -74,7 +74,7 @@ if (is_array($syncHealth ?? null)) {
     <script src="https://cdn.tailwindcss.com"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-    <script defer src="/assets/app.js"></script>
+    <script defer src="/assets/app.js?v=<?= (int) @filemtime(__DIR__ . '/../public/assets/app.js') ?>"></script>
     <style>
         [x-cloak] { display: none !important; }
     </style>
