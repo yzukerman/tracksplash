@@ -542,6 +542,7 @@ if ($path === '/' && $method === 'GET') {
     $topicFilter = isset($_GET['topic']) ? mb_strtolower(trim((string) $_GET['topic'])) : '';
 
     $summary = $analytics->getPortfolioSummary($userId, $range['start'], $range['end']);
+    $availableDates = $analytics->getAvailableStatDates($userId);
     $leaderboard = $analytics->getPeriodLeaderboard($userId, $range['start'], $range['end'], [
         'age' => $age,
         'sort' => $sort,
@@ -592,6 +593,40 @@ if ($path === '/cohorts' && $method === 'GET') {
     $content = (string) ob_get_clean();
 
     $render('New Releases Spotlight — Tracksplash', $content, $currentUser, $csrfToken, '/cohorts', $syncHealth);
+    exit;
+}
+
+if ($path === '/portfolio' && $method === 'GET') {
+    $currentUser = $auth->requireAuth();
+    $userId = (int) $currentUser['id'];
+
+    $dataSpan = $analytics->getPortfolioDataSpan($userId);
+    $portfolioDataDays = (int) $dataSpan['data_days'];
+    $enabledWindows = ['all'];
+    if ($portfolioDataDays >= 7) {
+        $enabledWindows[] = '7';
+    }
+    if ($portfolioDataDays >= 30) {
+        $enabledWindows[] = '30';
+    }
+    if ($portfolioDataDays >= 90) {
+        $enabledWindows[] = '90';
+    }
+
+    $requestedDays = isset($_GET['days']) ? strtolower(trim((string) $_GET['days'])) : '';
+    $resolvedDays = in_array($requestedDays, $enabledWindows, true)
+        ? $requestedDays
+        : (in_array('30', $enabledWindows, true) ? '30' : 'all');
+
+    $trend = $analytics->getPortfolioDailyTrend($userId, $resolvedDays);
+    $syncHealth = $analytics->getSyncHealth($userId);
+    $csrfToken = $auth->getCsrfToken();
+
+    ob_start();
+    require __DIR__ . '/../templates/portfolio.php';
+    $content = (string) ob_get_clean();
+
+    $render('Portfolio Performance — Tracksplash', $content, $currentUser, $csrfToken, '/portfolio', $syncHealth);
     exit;
 }
 
@@ -904,6 +939,22 @@ if ($path === '/api/photo-trend' && $method === 'GET') {
         $sendJson(404, ['error' => 'Photo not found']);
     }
 
+    $sendJson(200, $trend);
+}
+
+if ($path === '/api/portfolio-trend' && $method === 'GET') {
+    $currentUser = $auth->getCurrentUser();
+    if ($currentUser === null) {
+        $sendJson(401, ['error' => 'Unauthorized']);
+    }
+    if ((int) $currentUser['must_change_password'] === 1) {
+        $sendJson(403, ['error' => 'Password change required']);
+    }
+
+    $days = (string) ($_GET['days'] ?? '30');
+    $startParam = isset($_GET['start']) ? trim((string) $_GET['start']) : null;
+    $endParam = isset($_GET['end']) ? trim((string) $_GET['end']) : null;
+    $trend = $analytics->getPortfolioDailyTrend((int) $currentUser['id'], $days, $startParam, $endParam);
     $sendJson(200, $trend);
 }
 
