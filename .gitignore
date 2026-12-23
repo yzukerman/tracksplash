@@ -10,3 +10,4 @@ ionos_deploy_key*
 logs/
 *.log
 .DS_Store
+.venv*

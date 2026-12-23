@@ -261,6 +261,9 @@ try {
     $assertTrue((bool) preg_match('/data-trend-days="90"[^>]*disabled/', $photoHtml), '90D button is disabled for 35d photo');
 
     // Regression D: Dashboard template preserves tag/topic in Custom range form
+    $availableDates = $analytics->getAvailableStatDates($userId);
+    $assertTrue(in_array('2026-12-22', $availableDates, true) && in_array('2026-09-19', $availableDates, true), 'getAvailableStatDates returns tracked stat_date list');
+
     $summary = $analytics->getPortfolioSummary($userId, '2026-11-23', '2026-12-22');
     $leaderboard = $lbTopic;
     $dataSpan = $analytics->getPortfolioDataSpan($userId);
@@ -285,6 +288,7 @@ try {
 
     $assertTrue(str_contains($dashHtml, 'Topic: nature'), 'Dashboard renders active Topic filter pill');
     $assertTrue(str_contains($dashHtml, 'Tag: alpine'), 'Dashboard renders active Tag filter pill');
+    $assertTrue(str_contains($dashHtml, 'portfolio-trend-canvas'), 'Dashboard renders Portfolio Trend chart canvas');
     $assertTrue(substr_count($dashHtml, 'name="topic" value="nature"') >= 2, 'Dashboard preserves topic in both Search and Custom Range forms');
     $assertTrue(substr_count($dashHtml, 'name="tag" value="alpine"') >= 2, 'Dashboard preserves tag in both Search and Custom Range forms');
 
@@ -330,6 +334,27 @@ try {
     $assertTrue(str_contains($dashHtml, '<thead class="sticky top-0 z-10'), 'Dashboard table header is sticky');
     $topicsSrc = (string) file_get_contents(__DIR__ . '/../templates/topics.php');
     $assertTrue(str_contains($topicsSrc, '<thead class="sticky top-0 z-10'), 'Topics & Tags table header is sticky');
+
+    // Regression H: Portfolio-wide performance analytics & template
+    $portAll = $analytics->getPortfolioDailyTrend($userId, 'all');
+    $assertSame(4, $portAll['summary']['total_photos'], 'Portfolio trend counts 4 active photos');
+    $assertSame(9840, $portAll['summary']['lifetime_views'], 'Portfolio lifetime_views sums latest snapshots (1240+2350+5950+300)');
+    $assertSame(1840, $portAll['summary']['period_views'], 'Portfolio period_views sums deltas (240+350+950+300)');
+    $assertSame('old_95d', $portAll['top_drivers'][0]['photo_id'], 'Top portfolio driver is old_95d');
+    $assertTrue(is_array($portAll['range_comparison']), 'Portfolio trend includes range_comparison');
+    $assertSame(5000, $portAll['range_comparison']['start_views_total'], 'Range comparison start_views_total matches first day');
+    $assertSame(9840, $portAll['range_comparison']['end_views_total'], 'Range comparison end_views_total matches last day');
+    $assertSame(4840, $portAll['range_comparison']['views_gained'], 'Range comparison views_gained = 4840');
+    $assertSame(40, $portAll['range_comparison']['start_likes_total'], 'Range comparison start_likes_total matches first day');
+    $assertSame(86, $portAll['range_comparison']['end_likes_total'], 'Range comparison end_likes_total matches last day');
+
+    $trend = $portAll;
+    $enabledWindows = ['all', '7', '30', '90'];
+    ob_start();
+    require __DIR__ . '/../templates/portfolio.php';
+    $portHtml = (string) ob_get_clean();
+    $assertTrue(str_contains($portHtml, 'portfolio-trend-canvas'), 'Portfolio template renders chart canvas');
+    $assertTrue(str_contains($portHtml, 'Top Portfolio Drivers'), 'Portfolio template renders Top Portfolio Drivers section');
 
     $pdo->rollBack();
     echo "PASS: All {$assertions} UI & filtering regression assertions passed!\n";

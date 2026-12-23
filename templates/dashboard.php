@@ -12,6 +12,7 @@ declare(strict_types=1);
  * @var array<string, mixed> $currentUser
  * @var array{first_stat_date: ?string, last_stat_date: ?string, data_days: int}|null $dataSpan
  * @var array<int, string>|null $enabledPresets
+ * @var array<int, string>|null $availableDates
  */
 $e = static fn (?string $val): string => htmlspecialchars((string) $val, ENT_QUOTES, 'UTF-8');
 
@@ -227,9 +228,66 @@ $range = $summary['range'];
         </div>
     </div>
 
+    <!-- Portfolio-Wide Trend Chart -->
+    <div
+        id="portfolio-trend-app"
+        data-initial-days="<?= $e($filters['preset'] === 'custom' ? 'all' : $filters['preset']) ?>"
+        data-start="<?= $e((string) $range['start']) ?>"
+        data-end="<?= $e((string) $range['end']) ?>"
+        data-dashboard-drilldown="1"
+        class="rounded-xl border border-slate-800 bg-slate-900/70 p-4"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div>
+                <h2 class="text-sm font-semibold text-white">Portfolio Trend Over Time</h2>
+                <p class="text-xs text-slate-400 mt-0.5 tabular-nums">
+                    <?= $e((string) $range['start']) ?> to <?= $e((string) $range['end']) ?> across all active photos
+                    <span class="text-slate-600">&middot;</span>
+                    <span class="text-slate-500">Click any day to isolate</span>
+                </p>
+            </div>
+            <div class="inline-flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-1">
+                <button type="button" data-portfolio-mode="daily" class="px-2.5 py-1 rounded-md text-xs font-medium transition bg-slate-700 text-white">Daily</button>
+                <button type="button" data-portfolio-mode="cumulative" class="px-2.5 py-1 rounded-md text-xs font-medium transition text-slate-400 hover:text-white">Cumulative</button>
+            </div>
+        </div>
+        <div class="relative h-64">
+            <div id="portfolio-trend-loading" class="hidden absolute inset-0 flex items-center justify-center bg-slate-900/60 z-10 text-xs text-slate-300">
+                Loading trend…
+            </div>
+            <div id="portfolio-trend-empty" class="hidden absolute inset-0 flex items-center justify-center text-sm text-slate-400">
+                No daily snapshots recorded in this range yet.
+            </div>
+            <canvas id="portfolio-trend-canvas"></canvas>
+        </div>
+        <div id="portfolio-range-comparison" class="hidden mt-3 pt-3 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div class="rounded-lg bg-slate-950/60 border border-slate-800/70 px-3 py-2">
+                <div class="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-500">
+                    Views (Start &rarr; End)
+                    <?= $infoIcon('Compares cumulative portfolio views on the first day vs. the last day of the selected range, with total views gained and % growth.') ?>
+                </div>
+                <div id="cmp-views-range" class="mt-1 font-medium text-slate-100 tabular-nums"></div>
+            </div>
+            <div class="rounded-lg bg-slate-950/60 border border-slate-800/70 px-3 py-2">
+                <div class="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-500">
+                    Downloads (Start &rarr; End)
+                    <?= $infoIcon('Compares cumulative portfolio downloads on the first day vs. the last day of the selected range, with total downloads gained and % growth.') ?>
+                </div>
+                <div id="cmp-downloads-range" class="mt-1 font-medium text-slate-100 tabular-nums"></div>
+            </div>
+            <div class="rounded-lg bg-slate-950/60 border border-slate-800/70 px-3 py-2">
+                <div class="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-500">
+                    Likes (Start &rarr; End)
+                    <?= $infoIcon('Compares cumulative portfolio likes on the first day vs. the last day of the selected range, with total likes gained and % growth.') ?>
+                </div>
+                <div id="cmp-likes-range" class="mt-1 font-medium text-slate-100 tabular-nums"></div>
+            </div>
+        </div>
+    </div>
+
     <!-- Concept 2: Sticky Filter Bar -->
     <div
-        x-data="{ showCustom: <?= $filters['preset'] === 'custom' ? 'true' : 'false' ?> }"
+        x-data="{ showCustom: false }"
         class="sticky top-14 z-20 rounded-xl border border-slate-800 bg-slate-900/95 backdrop-blur px-4 py-3 shadow-lg shadow-slate-950/60"
     >
         <div class="flex flex-wrap items-center justify-between gap-3">
@@ -343,11 +401,13 @@ $range = $summary['range'];
 
         <!-- Custom Date Range Drawer -->
         <form
+            id="custom-range-form"
             x-show="showCustom"
             x-cloak
             method="GET"
             action="/"
-            class="mt-3 pt-3 border-t border-slate-800 flex flex-wrap items-center gap-3 text-xs"
+            data-available-dates="<?= $e(json_encode(array_values($availableDates ?? [])) ?: '[]') ?>"
+            class="mt-3 pt-3 border-t border-slate-800 space-y-3 text-xs"
         >
             <?php if ($filters['age'] !== 'all'): ?>
                 <input type="hidden" name="age" value="<?= $e($filters['age']) ?>">
@@ -363,30 +423,40 @@ $range = $summary['range'];
             <?php if (!empty($filters['topic'])): ?>
                 <input type="hidden" name="topic" value="<?= $e((string) $filters['topic']) ?>">
             <?php endif; ?>
-            <label class="flex items-center gap-2 text-slate-300">
-                <span>Start</span>
-                <input
-                    type="date"
-                    name="start"
-                    value="<?= $e($filters['start']) ?>"
-                    required
-                    class="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white focus:border-emerald-400 focus:outline-none"
-                >
-            </label>
-            <label class="flex items-center gap-2 text-slate-300">
-                <span>End</span>
-                <input
-                    type="date"
-                    name="end"
-                    value="<?= $e($filters['end']) ?>"
-                    required
-                    class="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white focus:border-emerald-400 focus:outline-none"
-                >
-            </label>
-            <button
-                type="submit"
-                class="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold transition"
-            >Apply Range</button>
+            <div class="flex flex-wrap items-center gap-3">
+                <label class="flex items-center gap-2 text-slate-300">
+                    <span>Start</span>
+                    <input
+                        id="custom-range-start"
+                        type="date"
+                        name="start"
+                        value="<?= $e($filters['start']) ?>"
+                        <?= !empty($dataSpan['first_stat_date']) ? 'min="' . $e((string) $dataSpan['first_stat_date']) . '"' : '' ?>
+                        <?= !empty($dataSpan['last_stat_date']) ? 'max="' . $e((string) $dataSpan['last_stat_date']) . '"' : '' ?>
+                        required
+                        class="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white focus:border-emerald-400 focus:outline-none"
+                    >
+                </label>
+                <label class="flex items-center gap-2 text-slate-300">
+                    <span>End</span>
+                    <input
+                        id="custom-range-end"
+                        type="date"
+                        name="end"
+                        value="<?= $e($filters['end']) ?>"
+                        <?= !empty($dataSpan['first_stat_date']) ? 'min="' . $e((string) $dataSpan['first_stat_date']) . '"' : '' ?>
+                        <?= !empty($dataSpan['last_stat_date']) ? 'max="' . $e((string) $dataSpan['last_stat_date']) . '"' : '' ?>
+                        required
+                        class="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white focus:border-emerald-400 focus:outline-none"
+                    >
+                </label>
+                <button
+                    type="submit"
+                    class="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold transition"
+                >Apply Range</button>
+                <span class="text-slate-500">Days without tracked snapshots are greyed out below.</span>
+            </div>
+            <div id="custom-range-calendar" class="max-w-xs rounded-xl border border-slate-800 bg-slate-950/80 p-3"></div>
         </form>
     </div>
 

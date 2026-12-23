@@ -573,6 +573,471 @@
         loadCohortCurve();
     }
 
+    // Portfolio-Wide Performance interactive chart (/portfolio)
+    function initPortfolioCharts() {
+        const root = document.getElementById('portfolio-trend-app');
+        if (!root || typeof Chart === 'undefined') {
+            return;
+        }
+
+        let currentDays = root.getAttribute('data-initial-days') || '30';
+        let currentMode = 'daily';
+        let cachedData = null;
+        let portfolioChart = null;
+
+        const canvas = document.getElementById('portfolio-trend-canvas');
+        const emptyEl = document.getElementById('portfolio-trend-empty');
+        const loadingEl = document.getElementById('portfolio-trend-loading');
+
+        const metricViews = document.getElementById('portfolio-period-views');
+        const metricDownloads = document.getElementById('portfolio-period-downloads');
+        const metricRate = document.getElementById('portfolio-period-rate');
+        const metricVelocity = document.getElementById('portfolio-daily-velocity');
+        const windowLabelEl = document.getElementById('portfolio-window-label');
+        const driversTbody = document.getElementById('portfolio-drivers-tbody');
+        const cmpBox = document.getElementById('portfolio-range-comparison');
+        const cmpViewsEl = document.getElementById('cmp-views-range');
+        const cmpDownloadsEl = document.getElementById('cmp-downloads-range');
+        const cmpLikesEl = document.getElementById('cmp-likes-range');
+
+        const windowLabels = {
+            '7': 'Last 7 Days',
+            '30': 'Last 30 Days',
+            '90': 'Last 90 Days',
+            'all': 'All Data Available'
+        };
+
+        function esc(str) {
+            return String(str || '').replace(/[&<>"']/g, function (ch) {
+                return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+            });
+        }
+
+        function updateActiveButtons() {
+            root.querySelectorAll('[data-portfolio-days]').forEach(function (btn) {
+                if (btn.disabled) {
+                    return;
+                }
+                const isActive = btn.getAttribute('data-portfolio-days') === currentDays;
+                btn.classList.toggle('bg-emerald-500', isActive);
+                btn.classList.toggle('text-slate-950', isActive);
+                btn.classList.toggle('font-semibold', isActive);
+                btn.classList.toggle('bg-slate-800/80', !isActive);
+                btn.classList.toggle('text-slate-300', !isActive);
+            });
+
+            root.querySelectorAll('[data-portfolio-mode]').forEach(function (btn) {
+                const isActive = btn.getAttribute('data-portfolio-mode') === currentMode;
+                btn.classList.toggle('bg-slate-700', isActive);
+                btn.classList.toggle('text-white', isActive);
+                btn.classList.toggle('text-slate-400', !isActive);
+            });
+        }
+
+        function renderPortfolioChart(data) {
+            if (!canvas) {
+                return;
+            }
+            const dates = Array.isArray(data.dates) ? data.dates : [];
+            if (dates.length === 0) {
+                if (portfolioChart) {
+                    portfolioChart.destroy();
+                    portfolioChart = null;
+                }
+                if (emptyEl) {
+                    emptyEl.classList.remove('hidden');
+                }
+                return;
+            }
+            if (emptyEl) {
+                emptyEl.classList.add('hidden');
+            }
+
+            const isDaily = currentMode === 'daily';
+            const viewsSeries = isDaily ? data.views_delta : data.views_total;
+            const downloadsSeries = isDaily ? data.downloads_delta : data.downloads_total;
+
+            const datasets = isDaily
+                ? [
+                    {
+                        type: 'bar',
+                        label: 'Daily Views',
+                        data: viewsSeries,
+                        yAxisID: 'yViews',
+                        backgroundColor: 'rgba(52, 211, 153, 0.55)',
+                        borderColor: 'rgba(52, 211, 153, 0.95)',
+                        borderWidth: 1,
+                        borderRadius: 4,
+                        order: 2
+                    },
+                    {
+                        type: 'line',
+                        label: 'Daily Downloads',
+                        data: downloadsSeries,
+                        yAxisID: 'yDownloads',
+                        borderColor: '#38bdf8',
+                        backgroundColor: 'rgba(56, 189, 248, 0.15)',
+                        borderWidth: 2,
+                        pointRadius: dates.length > 45 ? 1.5 : 3,
+                        pointHoverRadius: 5,
+                        tension: 0.25,
+                        order: 1
+                    }
+                ]
+                : [
+                    {
+                        type: 'line',
+                        label: 'Cumulative Views',
+                        data: viewsSeries,
+                        yAxisID: 'yViews',
+                        borderColor: '#34d399',
+                        backgroundColor: 'rgba(52, 211, 153, 0.14)',
+                        fill: true,
+                        borderWidth: 2.5,
+                        pointRadius: dates.length > 45 ? 1.5 : 3,
+                        tension: 0.2,
+                        order: 2
+                    },
+                    {
+                        type: 'line',
+                        label: 'Cumulative Downloads',
+                        data: downloadsSeries,
+                        yAxisID: 'yDownloads',
+                        borderColor: '#38bdf8',
+                        backgroundColor: 'rgba(56, 189, 248, 0.1)',
+                        borderWidth: 2,
+                        pointRadius: dates.length > 45 ? 1.5 : 3,
+                        tension: 0.2,
+                        order: 1
+                    }
+                ];
+
+            if (portfolioChart) {
+                portfolioChart.destroy();
+            }
+
+            const isDashboardDrilldown = root.getAttribute('data-dashboard-drilldown') === '1';
+
+            portfolioChart = new Chart(canvas, {
+                data: { labels: dates, datasets: datasets },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    interaction: { mode: 'index', intersect: false },
+                    onHover: isDashboardDrilldown
+                        ? function (event, elements) {
+                            if (event && event.native && event.native.target) {
+                                event.native.target.style.cursor = elements.length > 0 ? 'pointer' : 'default';
+                            }
+                        }
+                        : undefined,
+                    onClick: isDashboardDrilldown
+                        ? function (_event, elements) {
+                            if (!elements || elements.length === 0) {
+                                return;
+                            }
+                            const clickedDate = dates[elements[0].index];
+                            if (!clickedDate) {
+                                return;
+                            }
+                            const url = new URL(window.location.href);
+                            url.searchParams.delete('preset');
+                            url.searchParams.set('start', clickedDate);
+                            url.searchParams.set('end', clickedDate);
+                            window.location.assign(url.toString());
+                        }
+                        : undefined,
+                    plugins: {
+                        legend: { labels: { color: '#cbd5e1', boxWidth: 12, usePointStyle: true } },
+                        tooltip: {
+                            backgroundColor: '#0f172a',
+                            borderColor: '#334155',
+                            borderWidth: 1,
+                            titleColor: '#f8fafc',
+                            bodyColor: '#cbd5e1',
+                            padding: 10
+                        }
+                    },
+                    scales: {
+                        x: { ticks: { color: '#94a3b8', maxTicksLimit: 10 }, grid: { color: 'rgba(51, 65, 85, 0.35)' } },
+                        yViews: {
+                            type: 'linear',
+                            position: 'left',
+                            beginAtZero: true,
+                            ticks: { color: '#34d399' },
+                            grid: { color: 'rgba(51, 65, 85, 0.35)' },
+                            title: { display: true, text: isDaily ? 'Daily Views' : 'Cumulative Views', color: '#34d399' }
+                        },
+                        yDownloads: {
+                            type: 'linear',
+                            position: 'right',
+                            beginAtZero: true,
+                            ticks: { color: '#38bdf8' },
+                            grid: { drawOnChartArea: false },
+                            title: { display: true, text: isDaily ? 'Daily Downloads' : 'Cumulative Downloads', color: '#38bdf8' }
+                        }
+                    }
+                }
+            });
+        }
+
+        function formatPctBadge(pct) {
+            if (pct === null || pct === undefined || Number.isNaN(Number(pct))) {
+                return ' <span class="text-slate-500">(&mdash;)</span>';
+            }
+            const val = Number(pct);
+            const sign = val > 0 ? '+' : '';
+            const cls = val > 0 ? 'text-emerald-300' : (val < 0 ? 'text-rose-300' : 'text-slate-400');
+            return ' <span class="' + cls + '">(' + sign + val.toFixed(1) + '%)</span>';
+        }
+
+        function updateSummaryAndDrivers(data) {
+            if (data && data.summary) {
+                if (metricViews) metricViews.textContent = formatNumber(data.summary.period_views);
+                if (metricDownloads) metricDownloads.textContent = formatNumber(data.summary.period_downloads);
+                if (metricRate) metricRate.textContent = formatRate(data.summary.period_download_rate);
+                if (metricVelocity) metricVelocity.textContent = formatVelocity(data.summary.daily_velocity) + ' / day';
+                if (windowLabelEl) windowLabelEl.textContent = windowLabels[data.window] || 'Selected Window';
+            }
+            if (cmpBox && data && data.range_comparison) {
+                const rc = data.range_comparison;
+                cmpBox.classList.remove('hidden');
+                if (cmpViewsEl) {
+                    const gained = Number(rc.views_gained) || 0;
+                    const gainedSign = gained >= 0 ? '+' : '';
+                    cmpViewsEl.innerHTML = formatNumber(rc.start_views_total) + ' &rarr; ' + formatNumber(rc.end_views_total)
+                        + ' <span class="text-slate-400">(' + gainedSign + formatNumber(gained) + ')</span>'
+                        + formatPctBadge(rc.views_growth_pct);
+                }
+                if (cmpDownloadsEl) {
+                    const dlGained = Number(rc.downloads_gained) || 0;
+                    const dlSign = dlGained >= 0 ? '+' : '';
+                    cmpDownloadsEl.innerHTML = formatNumber(rc.start_downloads_total) + ' &rarr; ' + formatNumber(rc.end_downloads_total)
+                        + ' <span class="text-slate-400">(' + dlSign + formatNumber(dlGained) + ')</span>'
+                        + formatPctBadge(rc.downloads_growth_pct);
+                }
+                if (cmpLikesEl) {
+                    const likesGained = Number(rc.likes_gained) || 0;
+                    const likesSign = likesGained >= 0 ? '+' : '';
+                    cmpLikesEl.innerHTML = formatNumber(rc.start_likes_total) + ' &rarr; ' + formatNumber(rc.end_likes_total)
+                        + ' <span class="text-slate-400">(' + likesSign + formatNumber(likesGained) + ')</span>'
+                        + formatPctBadge(rc.likes_growth_pct);
+                }
+            } else if (cmpBox) {
+                cmpBox.classList.add('hidden');
+            }
+            if (driversTbody && Array.isArray(data.top_drivers)) {
+                driversTbody.innerHTML = data.top_drivers.map(function (d) {
+                    const title = (d.description && String(d.description).trim() !== '')
+                        ? d.description
+                        : String(d.slug || '').replace(/-/g, ' ');
+                    return '<tr class="hover:bg-slate-800/40 transition group">'
+                        + '<td class="py-2.5 pl-4 pr-3"><a href="/photo?id=' + encodeURIComponent(d.photo_id) + '" class="flex items-center gap-3">'
+                        + '<img src="' + esc(d.thumb_url) + '" alt="' + esc(title) + '" loading="lazy" class="w-14 h-10 rounded-md object-cover bg-slate-800 shrink-0 ring-1 ring-slate-700/80 group-hover:ring-emerald-400/70 transition">'
+                        + '<span class="font-medium text-slate-100 group-hover:text-emerald-300 transition truncate max-w-xs sm:max-w-md">' + esc(title) + '</span></a></td>'
+                        + '<td class="py-2.5 px-3 text-right font-semibold text-white tabular-nums">' + formatNumber(d.period_views) + '</td>'
+                        + '<td class="py-2.5 px-3 text-right text-slate-200 tabular-nums">' + formatNumber(d.period_downloads) + '</td>'
+                        + '<td class="py-2.5 px-3 text-right text-slate-300 tabular-nums">' + formatRate(d.download_rate) + '</td>'
+                        + '<td class="py-2.5 pl-3 pr-4 text-right text-emerald-300 tabular-nums">' + (Number(d.share_pct) || 0).toFixed(1) + '%</td>'
+                        + '</tr>';
+                }).join('');
+            }
+        }
+
+        function loadPortfolioTrend(days) {
+            currentDays = days;
+            updateActiveButtons();
+            if (loadingEl) loadingEl.classList.remove('hidden');
+
+            const startAttr = root.getAttribute('data-start') || '';
+            const endAttr = root.getAttribute('data-end') || '';
+            let apiUrl = '/api/portfolio-trend?days=' + encodeURIComponent(days);
+            if (startAttr && endAttr) {
+                apiUrl += '&start=' + encodeURIComponent(startAttr) + '&end=' + encodeURIComponent(endAttr);
+            }
+
+            fetch(apiUrl, { credentials: 'same-origin' })
+                .then(function (resp) {
+                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                    return resp.json();
+                })
+                .then(function (data) {
+                    cachedData = data;
+                    updateSummaryAndDrivers(data);
+                    renderPortfolioChart(data);
+                })
+                .catch(function () {
+                    if (emptyEl) {
+                        emptyEl.textContent = 'Unable to load portfolio trend data.';
+                        emptyEl.classList.remove('hidden');
+                    }
+                })
+                .finally(function () {
+                    if (loadingEl) loadingEl.classList.add('hidden');
+                });
+        }
+
+        root.querySelectorAll('[data-portfolio-days]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                if (btn.disabled) return;
+                const days = btn.getAttribute('data-portfolio-days') || '30';
+                const url = new URL(window.location.href);
+                url.searchParams.set('days', days);
+                window.history.replaceState({}, '', url.toString());
+                loadPortfolioTrend(days);
+            });
+        });
+
+        root.querySelectorAll('[data-portfolio-mode]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                currentMode = btn.getAttribute('data-portfolio-mode') || 'daily';
+                updateActiveButtons();
+                if (cachedData) {
+                    renderPortfolioChart(cachedData);
+                }
+            });
+        });
+
+        loadPortfolioTrend(currentDays);
+    }
+
+    // Custom Date Range visual calendar picker (greys out days without snapshots)
+    function initCustomRangeCalendar() {
+        const form = document.getElementById('custom-range-form');
+        const container = document.getElementById('custom-range-calendar');
+        const startInput = document.getElementById('custom-range-start');
+        const endInput = document.getElementById('custom-range-end');
+        if (!form || !container || !startInput || !endInput) {
+            return;
+        }
+
+        let availableDates = [];
+        try {
+            availableDates = JSON.parse(form.getAttribute('data-available-dates') || '[]');
+        } catch (_e) {
+            availableDates = [];
+        }
+        const availableSet = new Set(Array.isArray(availableDates) ? availableDates : []);
+
+        const anchorStr = endInput.value || (availableDates.length > 0 ? availableDates[availableDates.length - 1] : '');
+        const now = new Date();
+        let viewYear = now.getUTCFullYear();
+        let viewMonth = now.getUTCMonth();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(anchorStr)) {
+            viewYear = parseInt(anchorStr.slice(0, 4), 10);
+            viewMonth = parseInt(anchorStr.slice(5, 7), 10) - 1;
+        }
+
+        let awaitingEnd = false;
+        const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+        const dayNames = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+
+        function pad2(n) {
+            return n < 10 ? '0' + n : String(n);
+        }
+
+        function renderCalendar() {
+            const firstDow = new Date(Date.UTC(viewYear, viewMonth, 1)).getUTCDay();
+            const daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0)).getUTCDate();
+            const sVal = startInput.value || '';
+            const eVal = endInput.value || '';
+
+            let html = '<div class="flex items-center justify-between mb-2">'
+                + '<button type="button" data-cal-nav="-1" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs" aria-label="Previous month">&larr;</button>'
+                + '<span class="text-xs font-semibold text-slate-200">' + monthNames[viewMonth] + ' ' + viewYear + '</span>'
+                + '<button type="button" data-cal-nav="1" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs" aria-label="Next month">&rarr;</button>'
+                + '</div>';
+
+            html += '<div class="grid grid-cols-7 gap-1 text-center text-[10px] uppercase text-slate-500 mb-1">';
+            dayNames.forEach(function (dn) {
+                html += '<div>' + dn + '</div>';
+            });
+            html += '</div>';
+
+            html += '<div class="grid grid-cols-7 gap-1 text-center text-xs tabular-nums">';
+            for (let i = 0; i < firstDow; i++) {
+                html += '<div></div>';
+            }
+
+            for (let day = 1; day <= daysInMonth; day++) {
+                const iso = viewYear + '-' + pad2(viewMonth + 1) + '-' + pad2(day);
+                const hasData = availableSet.has(iso);
+                const isEndpoint = hasData && (iso === sVal || iso === eVal);
+                const inRange = hasData && sVal && eVal && iso > sVal && iso < eVal;
+
+                let cls = 'py-1 rounded text-xs transition ';
+                if (!hasData) {
+                    cls += 'text-slate-600 opacity-35 cursor-not-allowed';
+                } else if (isEndpoint) {
+                    cls += 'bg-emerald-500 text-slate-950 font-semibold';
+                } else if (inRange) {
+                    cls += 'bg-emerald-950/70 text-emerald-200 hover:bg-emerald-900/70';
+                } else {
+                    cls += 'text-slate-200 hover:bg-slate-800';
+                }
+
+                html += '<button type="button" data-cal-date="' + iso + '"'
+                    + (!hasData ? ' disabled aria-disabled="true" title="No data recorded"' : '')
+                    + ' class="' + cls + '">' + day + '</button>';
+            }
+            html += '</div>';
+
+            container.innerHTML = html;
+        }
+
+        container.addEventListener('click', function (event) {
+            const navBtn = event.target.closest('[data-cal-nav]');
+            if (navBtn) {
+                const delta = parseInt(navBtn.getAttribute('data-cal-nav') || '0', 10);
+                viewMonth += delta;
+                if (viewMonth < 0) {
+                    viewMonth = 11;
+                    viewYear--;
+                } else if (viewMonth > 11) {
+                    viewMonth = 0;
+                    viewYear++;
+                }
+                renderCalendar();
+                return;
+            }
+
+            const dayBtn = event.target.closest('[data-cal-date]');
+            if (!dayBtn || dayBtn.disabled) {
+                return;
+            }
+            const picked = dayBtn.getAttribute('data-cal-date') || '';
+            if (!picked) {
+                return;
+            }
+
+            if (!awaitingEnd) {
+                startInput.value = picked;
+                endInput.value = picked;
+                awaitingEnd = true;
+            } else {
+                if (picked < startInput.value) {
+                    endInput.value = startInput.value;
+                    startInput.value = picked;
+                } else {
+                    endInput.value = picked;
+                }
+                awaitingEnd = false;
+            }
+            renderCalendar();
+        });
+
+        startInput.addEventListener('change', function () {
+            awaitingEnd = false;
+            renderCalendar();
+        });
+        endInput.addEventListener('change', function () {
+            awaitingEnd = false;
+            renderCalendar();
+        });
+
+        renderCalendar();
+    }
+
     // Global viewport-aware tooltip for (i) stat info markers (avoids overflow clipping)
     function initTooltips() {
         const tip = document.createElement('div');
@@ -668,9 +1133,13 @@
         document.addEventListener('DOMContentLoaded', function () {
             initTooltips();
             initPhotoDetailCharts();
+            initPortfolioCharts();
+            initCustomRangeCalendar();
         });
     } else {
         initTooltips();
         initPhotoDetailCharts();
+        initPortfolioCharts();
+        initCustomRangeCalendar();
     }
 })();

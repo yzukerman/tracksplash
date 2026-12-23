@@ -143,6 +143,31 @@ final class AnalyticsService
     }
 
     /**
+     * Returns sorted distinct UTC stat_date values (YYYY-MM-DD) available for the user.
+     *
+     * @return array<int, string>
+     */
+    public function getAvailableStatDates(int $userId): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT DISTINCT stat_date
+             FROM photo_stats_daily
+             WHERE user_id = :user_id
+             ORDER BY stat_date ASC'
+        );
+        $stmt->execute(['user_id' => $userId]);
+
+        $dates = [];
+        foreach ($stmt->fetchAll() as $row) {
+            if ($row['stat_date'] !== null) {
+                $dates[] = (string) $row['stat_date'];
+            }
+        }
+
+        return $dates;
+    }
+
+    /**
      * Returns portfolio-level KPIs for [startDate, endDate], period-over-period
      * percentage changes vs. the immediately preceding equal-length window,
      * New (<= 30d) vs. Backlist traffic split, and sync health indicator.
@@ -1027,6 +1052,253 @@ final class AnalyticsService
             'downloads_total' => $downloadsTotal,
             'likes_total' => $likesTotal,
             'collections_total' => $collectionsTotal,
+        ];
+    }
+
+    /**
+     * Returns portfolio-wide daily time-series (views, downloads, cumulative totals),
+     * lifetime portfolio KPIs, period summary, and top driving photos for the window.
+     *
+     * @return array{
+     *   window: string,
+     *   data_span: array{first_stat_date: ?string, last_stat_date: ?string, data_days: int},
+     *   summary: array{
+     *     total_photos: int,
+     *     period_views: int,
+     *     period_downloads: int,
+     *     period_download_rate: float,
+     *     daily_velocity: float,
+     *     active_days: int,
+     *     lifetime_views: int,
+     *     lifetime_downloads: int,
+     *     lifetime_likes: int,
+     *     lifetime_download_rate: float
+     *   },
+     *   dates: array<int, string>,
+     *   views_delta: array<int, int>,
+     *   downloads_delta: array<int, int>,
+     *   views_total: array<int, int>,
+     *   downloads_total: array<int, int>,
+     *   likes_total: array<int, int>,
+     *   top_drivers: array<int, array<string, mixed>>
+     * }
+     */
+    public function getPortfolioDailyTrend(
+        int $userId,
+        string $days = '30',
+        ?string $startDate = null,
+        ?string $endDate = null
+    ): array {
+        $window = strtolower(trim($days));
+        if (!array_key_exists($window, self::ALLOWED_TREND_WINDOWS)) {
+            $window = '30';
+        }
+        $windowDays = self::ALLOWED_TREND_WINDOWS[$window];
+
+        $todayDate = $this->todayUtcDate();
+        $dataSpan = $this->getPortfolioDataSpan($userId);
+
+        $customStart = $this->parseDateOrNull($startDate);
+        $customEnd = $this->parseDateOrNull($endDate);
+        if ($customStart !== null && $customEnd !== null && $customStart > $customEnd) {
+            [$customStart, $customEnd] = [$customEnd, $customStart];
+        }
+
+        $countStmt = $this->pdo->prepare(
+            'SELECT COUNT(*) FROM photos WHERE user_id = :user_id AND is_active = 1'
+        );
+        $countStmt->execute(['user_id' => $userId]);
+        $totalPhotos = (int) $countStmt->fetchColumn();
+
+        $latestStmt = $this->pdo->prepare(
+            'SELECT
+                COALESCE(SUM(s1.views_total), 0) AS lifetime_views,
+                COALESCE(SUM(s1.downloads_total), 0) AS lifetime_downloads,
+                COALESCE(SUM(s1.likes_total), 0) AS lifetime_likes
+             FROM photo_stats_daily s1
+             INNER JOIN (
+                SELECT photo_id, MAX(stat_date) AS max_stat_date
+                FROM photo_stats_daily
+                WHERE user_id = :uid_max
+                GROUP BY photo_id
+             ) latest
+                ON latest.photo_id = s1.photo_id
+               AND latest.max_stat_date = s1.stat_date
+             INNER JOIN photos p
+                ON p.user_id = s1.user_id
+               AND p.photo_id = s1.photo_id
+             WHERE s1.user_id = :uid_row
+               AND p.is_active = 1'
+        );
+        $latestStmt->execute([
+            'uid_max' => $userId,
+            'uid_row' => $userId,
+        ]);
+        $latest = $latestStmt->fetch() ?: [
+            'lifetime_views' => 0,
+            'lifetime_downloads' => 0,
+            'lifetime_likes' => 0,
+        ];
+
+        $sql = 'SELECT
+                    s.stat_date,
+                    COALESCE(SUM(s.views_delta), 0) AS views_delta,
+                    COALESCE(SUM(s.downloads_delta), 0) AS downloads_delta,
+                    COALESCE(SUM(s.views_total), 0) AS views_total,
+                    COALESCE(SUM(s.downloads_total), 0) AS downloads_total,
+                    COALESCE(SUM(s.likes_total), 0) AS likes_total
+                FROM photo_stats_daily s
+                INNER JOIN photos p
+                    ON p.user_id = s.user_id
+                   AND p.photo_id = s.photo_id
+                WHERE s.user_id = :user_id
+                  AND p.is_active = 1';
+        $params = ['user_id' => $userId];
+
+        $startDateStr = null;
+        $endDateStr = null;
+        if ($customStart !== null && $customEnd !== null) {
+            $startDateStr = $customStart->format('Y-m-d');
+            $endDateStr = $customEnd->format('Y-m-d');
+            $sql .= ' AND s.stat_date BETWEEN :start_date AND :end_date';
+            $params['start_date'] = $startDateStr;
+            $params['end_date'] = $endDateStr;
+        } elseif ($windowDays !== null) {
+            $startDateObj = $todayDate->modify(sprintf('-%d days', $windowDays - 1));
+            $startDateStr = $startDateObj->format('Y-m-d');
+            $sql .= ' AND s.stat_date >= :start_date';
+            $params['start_date'] = $startDateStr;
+        }
+        $sql .= ' GROUP BY s.stat_date ORDER BY s.stat_date ASC';
+
+        $seriesStmt = $this->pdo->prepare($sql);
+        $seriesStmt->execute($params);
+        $rows = $seriesStmt->fetchAll();
+
+        $dates = [];
+        $viewsDelta = [];
+        $downloadsDelta = [];
+        $viewsTotal = [];
+        $downloadsTotal = [];
+        $likesTotal = [];
+        $periodViews = 0;
+        $periodDownloads = 0;
+
+        foreach ($rows as $row) {
+            $vDelta = (int) $row['views_delta'];
+            $dDelta = (int) $row['downloads_delta'];
+
+            $dates[] = (string) $row['stat_date'];
+            $viewsDelta[] = $vDelta;
+            $downloadsDelta[] = $dDelta;
+            $viewsTotal[] = (int) $row['views_total'];
+            $downloadsTotal[] = (int) $row['downloads_total'];
+            $likesTotal[] = (int) $row['likes_total'];
+
+            $periodViews += $vDelta;
+            $periodDownloads += $dDelta;
+        }
+
+        $activeDays = count($dates);
+        $lifetimeViews = (int) $latest['lifetime_views'];
+        $lifetimeDownloads = (int) $latest['lifetime_downloads'];
+        $lifetimeLikes = (int) $latest['lifetime_likes'];
+
+        $rangeComparison = null;
+        if ($activeDays > 0) {
+            $lastIdx = $activeDays - 1;
+            $startViewsTotal = $viewsTotal[0];
+            $endViewsTotal = $viewsTotal[$lastIdx];
+            $startDownloadsTotal = $downloadsTotal[0];
+            $endDownloadsTotal = $downloadsTotal[$lastIdx];
+            $startLikesTotal = $likesTotal[0];
+            $endLikesTotal = $likesTotal[$lastIdx];
+
+            $rangeComparison = [
+                'start_date' => $dates[0],
+                'end_date' => $dates[$lastIdx],
+                'start_views_total' => $startViewsTotal,
+                'end_views_total' => $endViewsTotal,
+                'views_gained' => $endViewsTotal - $startViewsTotal,
+                'views_growth_pct' => $this->computePercentChange($endViewsTotal, $startViewsTotal),
+                'start_downloads_total' => $startDownloadsTotal,
+                'end_downloads_total' => $endDownloadsTotal,
+                'downloads_gained' => $endDownloadsTotal - $startDownloadsTotal,
+                'downloads_growth_pct' => $this->computePercentChange($endDownloadsTotal, $startDownloadsTotal),
+                'start_likes_total' => $startLikesTotal,
+                'end_likes_total' => $endLikesTotal,
+                'likes_gained' => $endLikesTotal - $startLikesTotal,
+                'likes_growth_pct' => $this->computePercentChange($endLikesTotal, $startLikesTotal),
+            ];
+        }
+
+        $driverSql = 'SELECT
+                p.photo_id,
+                p.slug,
+                p.description,
+                p.thumb_url,
+                COALESCE(SUM(s.views_delta), 0) AS period_views,
+                COALESCE(SUM(s.downloads_delta), 0) AS period_downloads
+            FROM photos p
+            INNER JOIN photo_stats_daily s
+                ON s.user_id = p.user_id
+               AND s.photo_id = p.photo_id
+            WHERE p.user_id = :user_id
+              AND p.is_active = 1';
+        $driverParams = ['user_id' => $userId];
+        if ($startDateStr !== null && $endDateStr !== null) {
+            $driverSql .= ' AND s.stat_date BETWEEN :start_date AND :end_date';
+            $driverParams['start_date'] = $startDateStr;
+            $driverParams['end_date'] = $endDateStr;
+        } elseif ($startDateStr !== null) {
+            $driverSql .= ' AND s.stat_date >= :start_date';
+            $driverParams['start_date'] = $startDateStr;
+        }
+        $driverSql .= ' GROUP BY p.photo_id, p.slug, p.description, p.thumb_url
+                        ORDER BY period_views DESC, p.uploaded_at DESC
+                        LIMIT 5';
+
+        $driverStmt = $this->pdo->prepare($driverSql);
+        $driverStmt->execute($driverParams);
+        $topDrivers = [];
+        foreach ($driverStmt->fetchAll() as $dRow) {
+            $dViews = (int) $dRow['period_views'];
+            $dDownloads = (int) $dRow['period_downloads'];
+            $topDrivers[] = [
+                'photo_id' => (string) $dRow['photo_id'],
+                'slug' => (string) $dRow['slug'],
+                'description' => $dRow['description'] !== null ? (string) $dRow['description'] : null,
+                'thumb_url' => (string) $dRow['thumb_url'],
+                'period_views' => $dViews,
+                'period_downloads' => $dDownloads,
+                'download_rate' => $this->computeRatePct($dDownloads, $dViews),
+                'share_pct' => $periodViews > 0 ? round(($dViews * 100.0) / $periodViews, 1) : 0.0,
+            ];
+        }
+
+        return [
+            'window' => $window,
+            'data_span' => $dataSpan,
+            'summary' => [
+                'total_photos' => $totalPhotos,
+                'period_views' => $periodViews,
+                'period_downloads' => $periodDownloads,
+                'period_download_rate' => $this->computeRatePct($periodDownloads, $periodViews),
+                'daily_velocity' => $activeDays > 0 ? round($periodViews / $activeDays, 2) : 0.0,
+                'active_days' => $activeDays,
+                'lifetime_views' => $lifetimeViews,
+                'lifetime_downloads' => $lifetimeDownloads,
+                'lifetime_likes' => $lifetimeLikes,
+                'lifetime_download_rate' => $this->computeRatePct($lifetimeDownloads, $lifetimeViews),
+            ],
+            'dates' => $dates,
+            'views_delta' => $viewsDelta,
+            'downloads_delta' => $downloadsDelta,
+            'views_total' => $viewsTotal,
+            'downloads_total' => $downloadsTotal,
+            'likes_total' => $likesTotal,
+            'range_comparison' => $rangeComparison,
+            'top_drivers' => $topDrivers,
         ];
     }
 
